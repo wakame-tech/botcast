@@ -20,20 +20,33 @@ function Signin() {
 		try {
 			saveToken(await signInWithGoogle());
 			navigate({ to: "/" });
-		} catch (e) {
-			setError(e instanceof Error ? e.message : "サインインに失敗しました");
+		} catch {
+			setError("サインインできませんでした。もう一度お試しください。");
 		} finally {
 			setLoading(false);
 		}
 	};
 
 	return (
-		<div className="flex flex-col gap-4 max-w-sm mx-auto mt-16 p-4">
-			<h2 className="text-xl font-bold">サインイン</h2>
-			{error && <p className="text-red-500 text-sm">{error}</p>}
-			<Button onClick={handleSignIn} disabled={loading}>
-				{loading ? "サインイン中..." : "Google でサインイン"}
+		<main className="mx-auto flex min-h-[80vh] max-w-sm flex-col justify-center px-6">
+			<h1 className="m-0 text-3xl font-semibold tracking-tight">Botcast</h1>
+			<p className="m-0 mt-2 text-sm text-muted-foreground">
+				台本を書いて読み上げる、自分だけのポッドキャスト。
+			</p>
+			<Button
+				size="lg"
+				className="mt-8 w-full"
+				onClick={handleSignIn}
+				disabled={loading}
+			>
+				{loading ? "サインイン中…" : "Google でサインイン"}
 			</Button>
-		</div>
+			<p
+				className="m-0 mt-3 min-h-5 text-sm text-destructive"
+				aria-live="polite"
+			>
+				{error}
+			</p>
+		</main>
 	);
 }

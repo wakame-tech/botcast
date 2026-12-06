@@ -5,35 +5,47 @@ import { useState } from "react";
 
 interface GenerateScriptFormProps {
 	episodeId: string;
+	onDone: (message: string) => void;
+	onCancel: () => void;
 }
 
-/** プロンプトを入力して台本生成ジョブを投入するフォーム */
-export function GenerateScriptForm({ episodeId }: GenerateScriptFormProps) {
+/** 指示を書いて台本を作り直すジョブを投入する */
+export function GenerateScriptForm({
+	episodeId,
+	onDone,
+	onCancel,
+}: GenerateScriptFormProps) {
 	const [prompt, setPrompt] = useState("");
 	const enqueue = useEnqueueJob();
 
 	const handleSubmit = (e: React.FormEvent) => {
 		e.preventDefault();
-		enqueue.mutate({ type: "generateScript", episodeId, prompt });
+		enqueue.mutate(
+			{ type: "generateScript", episodeId, prompt },
+			{ onSuccess: () => onDone("台本の生成を始めました") },
+		);
 	};
 
 	return (
-		<form onSubmit={handleSubmit} className="flex flex-col gap-2">
+		<form onSubmit={handleSubmit} className="grid gap-3">
 			<Textarea
-				placeholder="台本生成のプロンプト"
+				aria-label="台本の指示"
+				placeholder="台本の指示"
 				value={prompt}
 				onChange={(e) => setPrompt(e.target.value)}
 				required
 			/>
 			<div className="flex items-center gap-2">
-				<Button type="submit" disabled={enqueue.isPending}>
-					台本を生成
+				<Button type="submit" size="sm" disabled={enqueue.isPending}>
+					台本を作り直す
 				</Button>
-				{enqueue.isSuccess && (
-					<span className="text-sm text-teal-600">ジョブを投入しました</span>
-				)}
+				<Button type="button" size="sm" variant="ghost" onClick={onCancel}>
+					やめる
+				</Button>
 				{enqueue.isError && (
-					<span className="text-sm text-red-500">{enqueue.error.message}</span>
+					<span className="text-sm text-destructive">
+						{enqueue.error.message}
+					</span>
 				)}
 			</div>
 		</form>

@@ -1,7 +1,9 @@
 import { Button } from "@/components/ui/button";
+import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import type { Voice, VoiceParams } from "@/lib/cms_client";
+import type * as React from "react";
 import { useState } from "react";
 
 /** フォームで編集する声のフィールド (ファイルのフィールドは別に扱う) */
@@ -74,10 +76,22 @@ export const voiceInputToData = (input: VoiceInput): Record<string, unknown> =>
 interface VoiceFormProps {
 	value?: VoiceInput;
 	onSubmit: (input: VoiceInput) => void | Promise<void>;
+	/** form の id (画面の見出しの保存ボタンから `form` 属性で送る) */
+	id?: string;
+	/** あればフォームの下に主ボタンを出す (無ければ外のボタンで送る) */
+	submitLabel?: string;
+	/** caption の下に置く行 (声の画面の音声ファイル) */
+	files?: React.ReactNode;
 }
 
-/** 声の作成・編集のフォーム */
-export function VoiceForm({ value, onSubmit }: VoiceFormProps) {
+/** 声の作成・編集のフォーム (1 行に 1 項目。詳しい調整は折りたたむ) */
+export function VoiceForm({
+	value,
+	onSubmit,
+	id = "voice-form",
+	submitLabel,
+	files,
+}: VoiceFormProps) {
 	const [slug, setSlug] = useState(value?.slug ?? "");
 	const [name, setName] = useState(value?.name ?? "");
 	const [engine, setEngine] = useState(value?.engine ?? "voicevox");
@@ -94,6 +108,8 @@ export function VoiceForm({ value, onSubmit }: VoiceFormProps) {
 	);
 	const [styles, setStyles] = useState<Row[]>(toRows(value?.styles));
 	const [error, setError] = useState<string>();
+	const [saving, setSaving] = useState(false);
+	const [saved, setSaved] = useState(false);
 
 	const handleSubmit = async () => {
 		let extraValue: Record<string, unknown> | undefined;
@@ -119,168 +135,245 @@ export function VoiceForm({ value, onSubmit }: VoiceFormProps) {
 				.map((r) => [r.name.trim(), r.value.trim()]),
 		);
 		setError(undefined);
-		await onSubmit({
-			slug: slug.trim(),
-			name: name.trim(),
-			engine: engine.trim(),
-			voice_id: optionalString(voiceId),
-			caption: optionalString(caption),
-			seed: optionalNumber(seed),
-			params: voiceParams,
-			styles: stylesValue,
-		});
+		setSaved(false);
+		setSaving(true);
+		try {
+			await onSubmit({
+				slug: slug.trim(),
+				name: name.trim(),
+				engine: engine.trim(),
+				voice_id: optionalString(voiceId),
+				caption: optionalString(caption),
+				seed: optionalNumber(seed),
+				params: voiceParams,
+				styles: stylesValue,
+			});
+			setSaved(true);
+		} finally {
+			setSaving(false);
+		}
 	};
+
+	const rowInput = (
+		row: Row,
+		key: "name" | "value",
+		placeholder: string,
+		label: string,
+	) => (
+		<Input
+			placeholder={placeholder}
+			aria-label={label}
+			value={row[key]}
+			onChange={(e) =>
+				setStyles(
+					styles.map((r) =>
+						r.key === row.key ? { ...r, [key]: e.target.value } : r,
+					),
+				)
+			}
+		/>
+	);
 
 	return (
 		<form
-			className="flex flex-col gap-2 py-4"
+			id={id}
+			className="grid gap-6"
+			onChange={() => setSaved(false)}
 			onSubmit={(e) => {
 				e.preventDefault();
 				handleSubmit().catch((err) => setError(String(err)));
 			}}
 		>
-			<label className="text-sm" htmlFor="voice-slug">
-				slug (台本の speaker・配役で使う
-				ID。英小文字で始め、英小文字・数字・-・_)
-			</label>
-			<Input
-				id="voice-slug"
-				value={slug}
-				onChange={(e) => setSlug(e.target.value)}
-				pattern={SLUG_PATTERN}
-				// 配役・台本は slug で声を参照するので、作成後は変えない
-				readOnly={value !== undefined}
-				required
-			/>
-			<label className="text-sm" htmlFor="voice-name">
-				名前
-			</label>
-			<Input
-				id="voice-name"
-				value={name}
-				onChange={(e) => setName(e.target.value)}
-				required
-			/>
-			<label className="text-sm" htmlFor="voice-engine">
-				エンジン (worker の TTS_ENGINES の名前。例: voicevox, irodori)
-			</label>
-			<Input
-				id="voice-engine"
-				value={engine}
-				onChange={(e) => setEngine(e.target.value)}
-				required
-			/>
-			<label className="text-sm" htmlFor="voice-voice-id">
-				voice_id (VOICEVOX はスタイル ID、OpenAI 互換は voice
-				名。参照音声があれば参照音声が優先し、空でも <code>none</code>
-				のままでもよい。参照音声が無いなら必須で、irodori
-				で参照音声を使わないなら <code>none</code>。caption
-				だけの声は行ごとに声が揺れやすいので、下の「試聴を作る」で選んだテイクを参照音声にすると安定する)
-			</label>
-			<Input
-				id="voice-voice-id"
-				value={voiceId}
-				onChange={(e) => setVoiceId(e.target.value)}
-			/>
-			<label className="text-sm" htmlFor="voice-caption">
-				caption (声の説明。OpenAI 互換で参照音声が無いとき、style
-				の無いセリフに使う。参照音声があると送らない)
-			</label>
-			<Input
-				id="voice-caption"
-				value={caption}
-				onChange={(e) => setCaption(e.target.value)}
-			/>
-			<label className="text-sm" htmlFor="voice-seed">
-				seed
-				(同じ台本で同じ声にする。空ならエンジン任せ。試聴のテイクを参照音声にするとそのテイクの
-				seed になる)
-			</label>
-			<Input
-				id="voice-seed"
-				type="number"
-				step={1}
-				value={seed}
-				onChange={(e) => setSeed(e.target.value)}
-			/>
+			<Field label="名前" htmlFor="voice-name">
+				<Input
+					id="voice-name"
+					value={name}
+					onChange={(e) => setName(e.target.value)}
+					required
+				/>
+			</Field>
+			<Field
+				label="slug"
+				htmlFor="voice-slug"
+				hint={
+					value
+						? "台本の speaker と番組の配役で使う ID。作ったあとは変えられない"
+						: "台本の speaker と番組の配役で使う ID。英小文字で始め、英小文字、数字、-、_ だけ。作ったあとは変えられない"
+				}
+			>
+				<Input
+					id="voice-slug"
+					className="font-mono read-only:text-muted-foreground"
+					value={slug}
+					onChange={(e) => setSlug(e.target.value)}
+					pattern={SLUG_PATTERN}
+					// 配役・台本は slug で声を参照するので、作成後は変えない
+					readOnly={value !== undefined}
+					required
+				/>
+			</Field>
+			<Field
+				label="エンジン"
+				htmlFor="voice-engine"
+				hint="worker の TTS_ENGINES の名前。例: voicevox、irodori"
+			>
+				<Input
+					id="voice-engine"
+					value={engine}
+					onChange={(e) => setEngine(e.target.value)}
+					required
+				/>
+			</Field>
+			<Field
+				label="voice_id"
+				htmlFor="voice-voice-id"
+				hint={
+					<>
+						VOICEVOX はスタイル ID、OpenAI 互換は voice
+						の名前。参照音声があれば参照音声が優先するので、空か{" "}
+						<code>none</code> でよい。参照音声が無いなら必須で、irodori
+						で参照音声を使わないなら <code>none</code>
+					</>
+				}
+			>
+				<Input
+					id="voice-voice-id"
+					className="font-mono"
+					value={voiceId}
+					onChange={(e) => setVoiceId(e.target.value)}
+				/>
+			</Field>
+			<Field
+				label="caption"
+				htmlFor="voice-caption"
+				hint="声の説明。OpenAI 互換で参照音声が無いとき、style の無いセリフに使う。参照音声があると送らない。caption だけの声は行ごとに揺れやすいので、試聴のテイクを参照音声にすると安定する"
+			>
+				<Textarea
+					id="voice-caption"
+					className="min-h-16"
+					value={caption}
+					onChange={(e) => setCaption(e.target.value)}
+				/>
+			</Field>
 
-			<fieldset className="text-sm flex flex-wrap gap-2">
-				<legend>音質 (空ならエンジンの既定)</legend>
-				{PARAM_KEYS.map((k) => (
-					<div key={k}>
-						<label htmlFor={`voice-param-${k}`}>
-							{PARAM_LABELS[k]} ({k})
-						</label>
-						<Input
-							id={`voice-param-${k}`}
-							type="number"
-							step="any"
-							value={params[k]}
-							onChange={(e) => setParams({ ...params, [k]: e.target.value })}
-						/>
-					</div>
-				))}
-			</fieldset>
-			<label className="text-sm" htmlFor="voice-extra">
-				extra (エンジンにそのまま渡す値。JSON のオブジェクト)
-			</label>
-			<Textarea
-				id="voice-extra"
-				value={extra}
-				onChange={(e) => setExtra(e.target.value)}
-			/>
+			{files}
 
-			<fieldset className="text-sm flex flex-col gap-1">
-				<legend>
-					styles (VOICEVOX 互換: 台本の style の名前 → スタイル ID。無い style
-					は既定のスタイル)
-				</legend>
-				{styles.map((row) => (
-					<div key={row.key} className="flex gap-2 items-center">
-						<Input
-							placeholder="style の名前 (例: ささやき)"
-							value={row.name}
-							onChange={(e) =>
-								setStyles(
-									styles.map((r) =>
-										r.key === row.key ? { ...r, name: e.target.value } : r,
-									),
-								)
-							}
-						/>
-						<Input
-							placeholder="スタイル ID"
-							value={row.value}
-							onChange={(e) =>
-								setStyles(
-									styles.map((r) =>
-										r.key === row.key ? { ...r, value: e.target.value } : r,
-									),
-								)
-							}
-						/>
-						<Button
-							type="button"
-							onClick={() => setStyles(styles.filter((r) => r.key !== row.key))}
-						>
-							削除
-						</Button>
-					</div>
-				))}
-				<div>
-					<Button
-						type="button"
-						onClick={() =>
-							setStyles([...styles, { key: nextRowKey++, name: "", value: "" }])
-						}
+			<details className="group border-t border-border pt-4">
+				<summary className="cursor-pointer text-sm text-muted-foreground hover:text-foreground">
+					詳しい調整 (seed、話速、音高、抑揚、音量、extra、styles)
+				</summary>
+				<div className="mt-6 grid gap-6">
+					<Field
+						label="seed"
+						htmlFor="voice-seed"
+						hint="同じ台本で同じ声にする。空ならエンジン任せ。試聴のテイクを参照音声にすると、そのテイクの seed になる"
 					>
-						style を追加
+						<Input
+							id="voice-seed"
+							className="tabular-nums"
+							type="number"
+							step={1}
+							value={seed}
+							onChange={(e) => setSeed(e.target.value)}
+						/>
+					</Field>
+					{PARAM_KEYS.map((k) => (
+						<Field
+							key={k}
+							label={`${PARAM_LABELS[k]} (${k})`}
+							htmlFor={`voice-param-${k}`}
+						>
+							<Input
+								id={`voice-param-${k}`}
+								className="tabular-nums"
+								type="number"
+								step="any"
+								placeholder="空ならエンジンの既定"
+								value={params[k]}
+								onChange={(e) => setParams({ ...params, [k]: e.target.value })}
+							/>
+						</Field>
+					))}
+					<Field
+						label="extra"
+						htmlFor="voice-extra"
+						hint="エンジンにそのまま渡す値。JSON のオブジェクト"
+					>
+						<Textarea
+							id="voice-extra"
+							className="font-mono"
+							value={extra}
+							onChange={(e) => setExtra(e.target.value)}
+						/>
+					</Field>
+					<div className="grid gap-1.5">
+						<span className="text-sm font-medium">styles</span>
+						<span className="text-xs text-muted-foreground">
+							VOICEVOX 互換。台本の style の名前からスタイル ID への対応。無い
+							style は既定のスタイルで読む
+						</span>
+						{styles.length > 0 && (
+							<ul className="mt-1 grid gap-2">
+								{styles.map((row) => (
+									<li key={row.key} className="flex items-center gap-2">
+										{rowInput(
+											row,
+											"name",
+											"style の名前 (例: ささやき)",
+											"style の名前",
+										)}
+										{rowInput(row, "value", "スタイル ID", "スタイル ID")}
+										<Button
+											type="button"
+											variant="destructive"
+											size="sm"
+											onClick={() =>
+												setStyles(styles.filter((r) => r.key !== row.key))
+											}
+										>
+											削除
+										</Button>
+									</li>
+								))}
+							</ul>
+						)}
+						<div>
+							<Button
+								type="button"
+								variant="ghost"
+								size="sm"
+								className="-ml-3"
+								onClick={() =>
+									setStyles([
+										...styles,
+										{ key: nextRowKey++, name: "", value: "" },
+									])
+								}
+							>
+								style を追加
+							</Button>
+						</div>
+					</div>
+				</div>
+			</details>
+
+			{(error || saving || saved) && (
+				<p
+					className={
+						error ? "text-sm text-destructive" : "text-sm text-muted-foreground"
+					}
+					aria-live="polite"
+				>
+					{error ?? (saving ? "保存中" : "保存しました")}
+				</p>
+			)}
+			{submitLabel && (
+				<div className="border-t border-border pt-6">
+					<Button type="submit" disabled={saving}>
+						{submitLabel}
 					</Button>
 				</div>
-			</fieldset>
-
-			{error && <p className="text-sm text-red-500">{error}</p>}
-			<Button type="submit">{value ? "更新" : "作成"}</Button>
+			)}
 		</form>
 	);
 }

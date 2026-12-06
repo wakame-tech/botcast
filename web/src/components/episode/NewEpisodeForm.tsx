@@ -1,22 +1,24 @@
 import { Button } from "@/components/ui/button";
+import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { $cms, CMS_TENANT, type Podcast, toRecordData } from "@/lib/cms_client";
+import { $cms, CMS_TENANT, toRecordData } from "@/lib/cms_client";
 import { useEnqueueJob } from "@/lib/worker_client";
-import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 
 interface NewEpisodeFormProps {
-	podcasts: Podcast[];
+	podcastId: string;
+	/** 作れたら (ジョブの投入に失敗しても) 呼ぶ */
+	onCreated: (message: string) => void;
+	onCancel: () => void;
 }
 
-/**
- * 番組を選んでエピソードを作り、台本生成（任意で音声生成まで）のジョブを投入して
- * 作ったエピソードの画面へ移動するフォーム
- */
-export function NewEpisodeForm({ podcasts }: NewEpisodeFormProps) {
-	const navigate = useNavigate();
-	const [podcastId, setPodcastId] = useState(podcasts[0]?.id ?? "");
+/** 番組にエピソードを作り、台本生成 (任意で音声生成まで) のジョブを投入する */
+export function NewEpisodeForm({
+	podcastId,
+	onCreated,
+	onCancel,
+}: NewEpisodeFormProps) {
 	const [title, setTitle] = useState("");
 	const [prompt, setPrompt] = useState("");
 	const [generateAudio, setGenerateAudio] = useState(true);
@@ -35,78 +37,67 @@ export function NewEpisodeForm({ podcasts }: NewEpisodeFormProps) {
 			.mutateAsync({
 				params: { path: { tenantId: CMS_TENANT, collectionId: "episodes" } },
 				body: {
-					data: toRecordData({
-						title,
-						podcast_id: podcastId,
-						sections: [],
-					}),
+					data: toRecordData({ title, podcast_id: podcastId, sections: [] }),
 				},
 			})
 			.catch(() => null);
 		if (!record) {
-			setError("エピソードの作成に失敗しました");
+			setError("エピソードを作れませんでした");
 			return;
 		}
-		// ジョブの投入に失敗してもエピソードはできているので、画面へ移動して再実行できるようにする
-		await enqueue
+		// 投入に失敗してもエピソードはできているので、一覧の「台本を作り直す」でやり直せる
+		const queued = await enqueue
 			.mutateAsync({
 				type: "generateScript",
 				episodeId: record.id,
 				prompt,
 				generateAudio,
 			})
-			.catch(() => undefined);
-		navigate({
-			to: "/podcasts/$podcastId/episodes/$episodeId",
-			params: { podcastId, episodeId: record.id },
-		});
+			.then(() => true)
+			.catch(() => false);
+		onCreated(
+			queued
+				? "エピソードを作り、台本の生成を始めました"
+				: "エピソードを作りましたが、台本の生成を始められませんでした",
+		);
 	};
 
-	if (podcasts.length === 0) {
-		return (
-			<p className="text-sm text-gray-500">番組を作るとエピソードを作れます</p>
-		);
-	}
-
 	return (
-		<form onSubmit={handleSubmit} className="flex flex-col gap-2">
-			<select
-				className="border rounded px-2 py-1"
-				value={podcastId}
-				onChange={(e) => setPodcastId(e.target.value)}
-				required
-			>
-				{podcasts.map((p) => (
-					<option key={p.id} value={p.id}>
-						{p.icon} {p.title}
-					</option>
-				))}
-			</select>
-			<Input
-				placeholder="タイトル"
-				value={title}
-				onChange={(e) => setTitle(e.target.value)}
-				required
-			/>
-			<Textarea
-				placeholder="台本生成のプロンプト"
-				value={prompt}
-				onChange={(e) => setPrompt(e.target.value)}
-				required
-			/>
+		<form onSubmit={handleSubmit} className="grid max-w-xl gap-5">
+			<Field label="タイトル" htmlFor="episode-title">
+				<Input
+					id="episode-title"
+					value={title}
+					onChange={(e) => setTitle(e.target.value)}
+					required
+				/>
+			</Field>
+			<Field label="台本の指示" htmlFor="episode-prompt">
+				<Textarea
+					id="episode-prompt"
+					className="min-h-28"
+					value={prompt}
+					onChange={(e) => setPrompt(e.target.value)}
+					required
+				/>
+			</Field>
 			<label className="flex items-center gap-2 text-sm">
 				<input
 					type="checkbox"
+					className="h-4 w-4 accent-[#14b8a6]"
 					checked={generateAudio}
 					onChange={(e) => setGenerateAudio(e.target.checked)}
 				/>
-				台本に続けて音声も生成する
+				台本に続けて音声も作る
 			</label>
 			<div className="flex items-center gap-2">
-				<Button type="submit" disabled={pending || podcastId === ""}>
-					作成して台本を生成
+				<Button type="submit" disabled={pending}>
+					作って台本を生成
 				</Button>
-				{error && <span className="text-sm text-red-500">{error}</span>}
+				<Button type="button" variant="ghost" onClick={onCancel}>
+					やめる
+				</Button>
+				{error && <span className="text-sm text-destructive">{error}</span>}
 			</div>
 		</form>
 	);

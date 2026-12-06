@@ -1,4 +1,6 @@
 import { Button } from "@/components/ui/button";
+import { Field } from "@/components/ui/field";
+import { NativeSelect } from "@/components/ui/native-select";
 import {
 	$cms,
 	CMS_TENANT,
@@ -99,12 +101,18 @@ export function UserSettingsForm() {
 	};
 
 	return (
-		<form onSubmit={handleSubmit} className="flex flex-col gap-4">
-			<label className="flex flex-col gap-1 text-sm">
-				<span className="font-bold">LLM のモデル</span>
-				<span className="text-gray-500">台本の生成に使うモデル</span>
-				<select
-					className="border rounded px-2 py-1"
+		<form onSubmit={handleSubmit} className="grid gap-4">
+			<Field
+				label="台本の生成に使うモデル"
+				htmlFor="settings-llm-model"
+				hint={
+					savedIsUsable
+						? undefined
+						: "設定していたモデルは使えなくなったため、既定のモデルを使います"
+				}
+			>
+				<NativeSelect
+					id="settings-llm-model"
 					value={llmModel}
 					onChange={(e) => setLlmModel(e.target.value)}
 				>
@@ -118,18 +126,15 @@ export function UserSettingsForm() {
 								{m.name}
 							</option>
 						))}
-				</select>
-				{!savedIsUsable && (
-					<span className="text-yellow-700">
-						設定していたモデルは使えなくなったため、既定のモデルを使います
-					</span>
-				)}
-			</label>
-			<div className="flex items-center gap-2">
+				</NativeSelect>
+			</Field>
+			<div className="flex items-center gap-3">
 				<Button type="submit" disabled={pending}>
 					保存
 				</Button>
-				{message && <span className="text-sm text-gray-500">{message}</span>}
+				{message && (
+					<span className="text-sm text-muted-foreground">{message}</span>
+				)}
 			</div>
 		</form>
 	);

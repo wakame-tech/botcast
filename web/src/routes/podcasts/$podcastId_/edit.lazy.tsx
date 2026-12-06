@@ -1,17 +1,21 @@
-import { CastForm } from "@/components/podcast/CastForm";
-import { PodcastForm } from "@/components/podcast/PodcastForm";
-import { ScheduleForm } from "@/components/podcast/ScheduleForm";
+import {
+	PodcastEditor,
+	type PodcastEditorValues,
+} from "@/components/podcast/PodcastEditor";
 import { Button } from "@/components/ui/button";
-import type { PodcastInput } from "@/lib/api_client";
+import { PageTitle } from "@/components/ui/field";
+import { Page } from "@/components/ui/page";
+import { ErrorState, SkeletonRows } from "@/components/ui/states";
+import { useSession } from "@/hooks/useSession";
 import {
 	$cms,
 	CMS_TENANT,
-	type Cast,
-	type PodcastSchedule,
+	isOwner,
 	recordToPodcast,
 	toRecordData,
 } from "@/lib/cms_client";
-import { createLazyFileRoute } from "@tanstack/react-router";
+import { Link, createLazyFileRoute } from "@tanstack/react-router";
+import { useState } from "react";
 
 export const Route = createLazyFileRoute("/podcasts/$podcastId/edit")({
 	component: EditPodcast,
@@ -20,19 +24,21 @@ export const Route = createLazyFileRoute("/podcasts/$podcastId/edit")({
 export default function EditPodcast() {
 	const { podcastId } = Route.useParams();
 	const navigate = Route.useNavigate();
-	const { data: podcastRecord } = $cms.useQuery(
-		"get",
-		"/t/{tenantId}/records/{collectionId}/{recordId}",
-		{
-			params: {
-				path: {
-					tenantId: CMS_TENANT,
-					collectionId: "podcasts",
-					recordId: podcastId,
-				},
-			},
-		},
-	);
+	const { userId } = useSession();
+	const [error, setError] = useState<string | null>(null);
+	const path = {
+		tenantId: CMS_TENANT,
+		collectionId: "podcasts",
+		recordId: podcastId,
+	};
+	const {
+		data: podcastRecord,
+		isPending,
+		isError,
+		refetch,
+	} = $cms.useQuery("get", "/t/{tenantId}/records/{collectionId}/{recordId}", {
+		params: { path },
+	});
 	const updatePodcast = $cms.useMutation(
 		"put",
 		"/t/{tenantId}/records/{collectionId}/{recordId}",
@@ -42,80 +48,98 @@ export default function EditPodcast() {
 		"/t/{tenantId}/records/{collectionId}/{recordId}",
 	);
 
-	// data は丸ごと置き換わるため、既存の値 (schedule など) を保って更新する
-	const saveData = async (patch: Record<string, unknown>) => {
-		const current = (podcastRecord?.data ?? {}) as Record<string, unknown>;
-		await updatePodcast.mutateAsync({
-			params: {
-				path: {
-					tenantId: CMS_TENANT,
-					collectionId: "podcasts",
-					recordId: podcastId,
-				},
-			},
-			body: { data: toRecordData({ ...current, ...patch }) },
-		});
-	};
-
-	const handleSubmit = async (values: PodcastInput) => {
-		await saveData({
-			icon: values.icon,
-			title: values.title,
-			description: values.description,
-		});
-		navigate({ to: "/podcasts/$podcastId", params: { podcastId } });
-	};
-
-	const handleScheduleSubmit = async (schedule: PodcastSchedule) => {
-		await saveData({ schedule });
-		navigate({ to: "/podcasts/$podcastId", params: { podcastId } });
-	};
-
-	const handleCastSubmit = async (cast: Cast) => {
-		await saveData({ cast });
-		navigate({ to: "/podcasts/$podcastId", params: { podcastId } });
-	};
-
-	const handleDelete = async () => {
-		await deletePodcast.mutateAsync({
-			params: {
-				path: {
-					tenantId: CMS_TENANT,
-					collectionId: "podcasts",
-					recordId: podcastId,
-				},
-			},
-		});
-		navigate({ to: "/podcasts" });
-	};
-
-	if (!podcastRecord) {
-		return null;
+	if (isPending) {
+		return (
+			<Page width="narrow">
+				<SkeletonRows />
+			</Page>
+		);
+	}
+	if (isError || !podcastRecord) {
+		return (
+			<Page width="narrow">
+				<ErrorState title="番組を読み込めませんでした" onRetry={refetch} />
+			</Page>
+		);
 	}
 
 	const podcast = recordToPodcast(podcastRecord);
+	const back = (
+		<Link
+			to="/podcasts/$podcastId/manage"
+			params={{ podcastId }}
+			className="hover:text-foreground"
+		>
+			{podcast.icon} {podcast.title}
+		</Link>
+	);
+
+	if (!isOwner(podcast, userId)) {
+		return (
+			<Page width="narrow">
+				<PageTitle back={back}>番組を編集</PageTitle>
+				<p className="mt-6 text-sm text-muted-foreground">
+					この番組は編集できません。
+				</p>
+			</Page>
+		);
+	}
+
+	const handleSubmit = async ({ schedule, ...values }: PodcastEditorValues) => {
+		setError(null);
+		// data は丸ごと置き換わるため、既存の値を保って更新する。自動生成を保存しないときは消す
+		const { schedule: _old, ...current } = (podcastRecord.data ?? {}) as Record<
+			string,
+			unknown
+		>;
+		const data = schedule
+			? { ...current, ...values, schedule }
+			: { ...current, ...values };
+		try {
+			await updatePodcast.mutateAsync({
+				params: { path },
+				body: { data: toRecordData(data) },
+			});
+			navigate({ to: "/podcasts/$podcastId/manage", params: { podcastId } });
+		} catch {
+			setError("保存できませんでした");
+		}
+	};
+
+	const handleDelete = async () => {
+		if (!window.confirm(`「${podcast.title}」を削除します。元に戻せません。`)) {
+			return;
+		}
+		try {
+			await deletePodcast.mutateAsync({ params: { path } });
+			if (userId) navigate({ to: "/users/$userId", params: { userId } });
+		} catch {
+			setError("削除できませんでした");
+		}
+	};
 
 	return (
-		<>
-			<PodcastForm
-				onSubmit={handleSubmit}
-				values={{
-					icon: podcast.icon,
-					title: podcast.title,
-					description: podcast.description,
-				}}
-			/>
-
-			<CastForm value={podcast.cast} onSubmit={handleCastSubmit} />
-
-			<ScheduleForm value={podcast.schedule} onSubmit={handleScheduleSubmit} />
-
-			<div className="flex items-center">
-				<div className="flex-grow" />
-				<Button className="bg-red-400" onClick={handleDelete}>
-					削除
+		<Page width="narrow">
+			<PageTitle back={back}>番組を編集</PageTitle>
+			<div className="mt-8">
+				<PodcastEditor
+					initial={podcast}
+					submitLabel="保存"
+					pending={updatePodcast.isPending}
+					error={error}
+					onSubmit={handleSubmit}
+				/>
+			</div>
+			<div className="mt-14 border-t border-border pt-6">
+				<Button
+					type="button"
+					variant="destructive"
+					disabled={deletePodcast.isPending}
+					onClick={handleDelete}
+				>
+					番組を削除
 				</Button>
 			</div>
-		</>
+		</Page>
 	);
 }

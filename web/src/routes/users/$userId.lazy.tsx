@@ -1,66 +1,325 @@
-import { NewEpisodeForm } from "@/components/episode/NewEpisodeForm";
-import Podcast from "@/components/podcast/PodcastList";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { JobButton } from "@/components/job/JobButton";
+import { JobList } from "@/components/job/JobList";
+import { PodcastRows } from "@/components/podcast/PodcastRows";
+import { Button } from "@/components/ui/button";
+import { Page } from "@/components/ui/page";
+import { EmptyState, ErrorState, SkeletonRows } from "@/components/ui/states";
 import { LlmApiKeyForm } from "@/components/user/LlmApiKeyForm";
+import { UserAvatar } from "@/components/user/UserIcon";
 import { UserSettingsForm } from "@/components/user/UserSettingsForm";
+import { CmsPlayButton } from "@/components/voice/VoiceAudio";
+import { VoiceIcon } from "@/components/voice/VoiceIcon";
 import { useSession } from "@/hooks/useSession";
-import { $cms, CMS_TENANT, recordToPodcast } from "@/lib/cms_client";
-import { createLazyFileRoute } from "@tanstack/react-router";
+import { useVoices } from "@/hooks/useVoices";
+import {
+	$cms,
+	CMS_TENANT,
+	type Podcast,
+	isScheduleRunnable,
+	recordToPodcast,
+	recordToScript,
+} from "@/lib/cms_client";
+import { cn } from "@/lib/utils";
+import { Link, createLazyFileRoute } from "@tanstack/react-router";
+import type { MyPageTab } from "./$userId";
 
 export const Route = createLazyFileRoute("/users/$userId")({
 	component: User,
 });
 
+const TABS: { tab: MyPageTab; label: string }[] = [
+	{ tab: "podcasts", label: "番組" },
+	{ tab: "scripts", label: "スクリプト" },
+	{ tab: "voices", label: "声" },
+	{ tab: "jobs", label: "ジョブ" },
+	{ tab: "settings", label: "設定" },
+];
+
+/** 番組の一覧 (全員の番組から、このユーザーのものだけ) */
+const usePodcastsOf = (userId: string) => {
+	const query = $cms.useQuery("get", "/t/{tenantId}/records/{collectionId}", {
+		params: { path: { tenantId: CMS_TENANT, collectionId: "podcasts" } },
+	});
+	// CMS の filter は data のフィールドが対象なので、所有者はここで絞る
+	const podcasts = (query.data ?? [])
+		.map(recordToPodcast)
+		.filter((p) => p.owner_id === userId);
+	return { ...query, podcasts };
+};
+
 function User() {
 	const { userId } = Route.useParams();
 	const session = useSession();
-	const { data: records } = $cms.useQuery(
-		"get",
-		"/t/{tenantId}/records/{collectionId}",
-		{
-			params: { path: { tenantId: CMS_TENANT, collectionId: "podcasts" } },
-		},
+	if (session.userId !== userId) {
+		return <OtherUser userId={userId} />;
+	}
+	return <MyPage userId={userId} />;
+}
+
+/** 他人のページ: その人の番組だけ */
+function OtherUser({ userId }: { userId: string }) {
+	const { podcasts, isPending, isError, refetch } = usePodcastsOf(userId);
+	return (
+		<Page>
+			<div className="flex items-center gap-4">
+				<UserAvatar userId={userId} size="3rem" />
+				<h1 className="m-0 text-2xl font-semibold tracking-tight">番組</h1>
+			</div>
+			<div className="mt-8 border-t border-border">
+				{isPending ? (
+					<SkeletonRows />
+				) : isError ? (
+					<ErrorState title="番組を読み込めませんでした" onRetry={refetch} />
+				) : podcasts.length === 0 ? (
+					<EmptyState title="まだ番組がありません" />
+				) : (
+					<PodcastRows podcasts={podcasts} />
+				)}
+			</div>
+		</Page>
 	);
-	// CMS の filter は data のフィールドが対象なので、所有者はここで絞る
-	const podcasts = (records ?? [])
-		.map(recordToPodcast)
-		.filter((p) => p.owner_id === userId);
-	const isMe = session.userId === userId;
+}
+
+/** マイページ: タブで 番組 / スクリプト / 声 / ジョブ / 設定 */
+function MyPage({ userId }: { userId: string }) {
+	const { tab = "podcasts" } = Route.useSearch();
+	const { data: me } = $cms.useQuery("get", "/t/{tenantId}/users/me", {
+		params: { path: { tenantId: CMS_TENANT } },
+	});
 
 	return (
-		<div className="flex flex-col gap-6 p-4">
-			<div>
-				<h2 className="text-xl font-bold">ユーザー</h2>
-				<p className="text-sm text-gray-500">{userId}</p>
+		<Page>
+			<div className="flex items-center gap-4">
+				<UserAvatar userId={userId} size="3rem" />
+				<h1 className="m-0 text-2xl font-semibold tracking-tight">
+					{me?.name ?? "マイページ"}
+				</h1>
 			</div>
-
-			{isMe && (
-				<Card>
-					<CardHeader>
-						<CardTitle>新しいエピソード</CardTitle>
-					</CardHeader>
-					<CardContent>
-						{records && <NewEpisodeForm podcasts={podcasts} />}
-					</CardContent>
-				</Card>
-			)}
-
-			{isMe && (
-				<Card>
-					<CardHeader>
-						<CardTitle>設定</CardTitle>
-					</CardHeader>
-					<CardContent className="flex flex-col gap-6">
+			<nav
+				className="mt-8 flex gap-7 overflow-x-auto border-b border-border text-sm [scrollbar-width:none]"
+				aria-label="マイページ"
+			>
+				{TABS.map((t) => (
+					<Link
+						key={t.tab}
+						to="/users/$userId"
+						params={{ userId }}
+						search={{ tab: t.tab }}
+						aria-current={tab === t.tab ? "page" : undefined}
+						className={cn(
+							"-mb-px shrink-0 border-b-2 pb-3",
+							tab === t.tab
+								? "border-brand font-medium text-foreground"
+								: "border-transparent text-muted-foreground hover:text-foreground",
+						)}
+					>
+						{t.label}
+					</Link>
+				))}
+			</nav>
+			<div className="mt-6">
+				{tab === "podcasts" && <PodcastsTab userId={userId} />}
+				{tab === "scripts" && <ScriptsTab userId={userId} />}
+				{tab === "voices" && <VoicesTab />}
+				{tab === "jobs" && <JobList />}
+				{tab === "settings" && (
+					<div className="grid max-w-xl gap-10">
 						<UserSettingsForm />
-						<LlmApiKeyForm />
-					</CardContent>
-				</Card>
-			)}
-
-			<div>
-				<h2 className="text-lg font-bold">番組 ({podcasts.length})</h2>
-				<Podcast.List podcasts={podcasts} />
+						<div className="border-t border-border pt-8">
+							<LlmApiKeyForm />
+						</div>
+					</div>
+				)}
 			</div>
-		</div>
+		</Page>
+	);
+}
+
+/** 自動生成の一言 */
+const scheduleSummary = (podcast: Podcast): string => {
+	const schedule = podcast.schedule;
+	if (!schedule?.enabled) return "自動生成はオフ";
+	const how = schedule.generator === "llm" ? "LLM" : "スクリプト";
+	return `自動で生成 (${how}、cron ${schedule.cron})`;
+};
+
+function PodcastsTab({ userId }: { userId: string }) {
+	const { podcasts, isPending, isError, refetch } = usePodcastsOf(userId);
+	return (
+		<>
+			<div className="flex justify-end">
+				<Button asChild>
+					<Link to="/podcasts/new">番組を作る</Link>
+				</Button>
+			</div>
+			{isPending ? (
+				<SkeletonRows />
+			) : isError ? (
+				<ErrorState title="番組を読み込めませんでした" onRetry={refetch} />
+			) : podcasts.length === 0 ? (
+				<EmptyState title="まだ番組がありません">
+					番組を作ると、エピソードを作れるようになります。
+				</EmptyState>
+			) : (
+				<ul className="m-0 mt-4 list-none divide-y divide-border p-0">
+					{podcasts.map((podcast) => (
+						<li
+							key={podcast.id}
+							className="flex flex-wrap items-center gap-x-5 gap-y-2 py-5"
+						>
+							<span className="w-8 shrink-0 text-2xl leading-none" aria-hidden>
+								{podcast.icon}
+							</span>
+							<Link
+								to="/podcasts/$podcastId/manage"
+								params={{ podcastId: podcast.id }}
+								className="group min-w-0 flex-1"
+							>
+								<span className="block font-medium group-hover:text-brand-ink">
+									{podcast.title}
+								</span>
+								<span className="mt-0.5 block text-sm text-muted-foreground">
+									{scheduleSummary(podcast)}
+								</span>
+							</Link>
+							<JobButton
+								label="エピソードを生成"
+								args={{ type: "generateEpisode", podcastId: podcast.id }}
+								disabled={!isScheduleRunnable(podcast.schedule)}
+								disabledReason="番組の編集で、作り方 (スクリプトか LLM の指示) を設定すると生成できます"
+							/>
+							<Button asChild variant="ghost" size="sm">
+								<Link
+									to="/podcasts/$podcastId/edit"
+									params={{ podcastId: podcast.id }}
+								>
+									編集
+								</Link>
+							</Button>
+						</li>
+					))}
+				</ul>
+			)}
+		</>
+	);
+}
+
+function ScriptsTab({ userId }: { userId: string }) {
+	const { podcasts } = usePodcastsOf(userId);
+	const {
+		data: records,
+		isPending,
+		isError,
+		refetch,
+	} = $cms.useQuery("get", "/t/{tenantId}/records/{collectionId}", {
+		params: { path: { tenantId: CMS_TENANT, collectionId: "scripts" } },
+	});
+	const scripts = (records ?? [])
+		.map(recordToScript)
+		.filter((s) => s.owner_id === userId);
+
+	return (
+		<>
+			<div className="flex justify-end">
+				<Button asChild>
+					<Link to="/scripts/new">スクリプトを作る</Link>
+				</Button>
+			</div>
+			{isPending ? (
+				<SkeletonRows />
+			) : isError ? (
+				<ErrorState
+					title="スクリプトを読み込めませんでした"
+					onRetry={refetch}
+				/>
+			) : scripts.length === 0 ? (
+				<EmptyState title="まだスクリプトがありません">
+					スクリプトは、番組の自動生成で台本を作る Node.js のコードです。
+				</EmptyState>
+			) : (
+				<ul className="m-0 mt-4 list-none divide-y divide-border p-0">
+					{scripts.map((script) => {
+						const usedBy = podcasts.filter(
+							(p) => p.schedule?.script_id === script.id,
+						);
+						return (
+							<li key={script.id}>
+								<Link
+									to="/scripts/$scriptId"
+									params={{ scriptId: script.id }}
+									className="group flex items-center gap-4 py-4"
+								>
+									<span className="min-w-0 flex-1">
+										<span className="block font-medium group-hover:text-brand-ink">
+											{script.title}
+										</span>
+										{script.description && (
+											<span className="mt-0.5 block truncate text-sm text-muted-foreground">
+												{script.description}
+											</span>
+										)}
+									</span>
+									<span className="shrink-0 text-sm text-muted-foreground">
+										{usedBy.length > 0
+											? `${usedBy.map((p) => p.title).join("、")}で使用`
+											: "未使用"}
+									</span>
+								</Link>
+							</li>
+						);
+					})}
+				</ul>
+			)}
+		</>
+	);
+}
+
+function VoicesTab() {
+	const { list: voices, isPending } = useVoices();
+	return (
+		<>
+			<div className="flex justify-end">
+				<Button asChild>
+					<Link to="/voices/new">声を作る</Link>
+				</Button>
+			</div>
+			{isPending ? (
+				<SkeletonRows />
+			) : voices.length === 0 ? (
+				<EmptyState title="まだ声がありません">
+					声を作り、番組の配役に割り当てると、台本を読み上げられます。
+				</EmptyState>
+			) : (
+				<ul className="m-0 mt-4 list-none divide-y divide-border p-0">
+					{voices.map((voice) => (
+						<li key={voice.id} className="flex items-center gap-4 py-4">
+							<VoiceIcon
+								file={voice.icon}
+								name={voice.name}
+								className="h-10 w-10"
+							/>
+							<Link
+								to="/voices/$voiceId"
+								params={{ voiceId: voice.id }}
+								className="group min-w-0 flex-1"
+							>
+								<span className="block font-medium group-hover:text-brand-ink">
+									{voice.name}
+								</span>
+								<span className="block text-sm text-muted-foreground">
+									{voice.slug}、{voice.engine}
+									{voice.ref_audio ? "、参照音声あり" : ""}
+								</span>
+							</Link>
+							{voice.sample ? (
+								<CmsPlayButton file={voice.sample} />
+							) : (
+								<span className="text-sm text-muted-foreground">試聴なし</span>
+							)}
+						</li>
+					))}
+				</ul>
+			)}
+		</>
 	);
 }

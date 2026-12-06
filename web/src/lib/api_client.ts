@@ -18,14 +18,6 @@ export type AudioSection = {
 
 export type Section = SerifSection | AudioSection;
 
-export const PodcastInputSchema = z.object({
-	icon: z.string().regex(/\p{Emoji_Presentation}/gu),
-	title: z.string(),
-	description: z.string(),
-});
-
-export type PodcastInput = z.infer<typeof PodcastInputSchema>;
-
 export const ScriptInputSchema = z.object({
 	title: z.string(),
 	description: z.string(),

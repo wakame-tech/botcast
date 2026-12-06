@@ -6,7 +6,7 @@ import {
 	type VoiceInput,
 	voiceInputToData,
 } from "@/components/voice/VoiceForm";
-import { VoiceIconField } from "@/components/voice/VoiceIcon";
+import { VoiceIconEditor } from "@/components/voice/VoiceIcon";
 import { VoicePreview } from "@/components/voice/VoicePreview";
 import { useSession } from "@/hooks/useSession";
 import {
@@ -17,7 +17,7 @@ import {
 	recordToVoice,
 	toRecordData,
 } from "@/lib/cms_client";
-import { createLazyFileRoute, useNavigate } from "@tanstack/react-router";
+import { Link, createLazyFileRoute, useNavigate } from "@tanstack/react-router";
 
 export const Route = createLazyFileRoute("/voices/$voiceId")({
 	component: VoiceDetail,
@@ -88,67 +88,151 @@ export function VoiceDetail() {
 	};
 
 	const handleDelete = async () => {
+		const warning =
+			castIn.length > 0
+				? `\n${castIn.map((p) => p.title).join("、")} の配役に使われています。削除すると、配役を直すまで音声を生成できません。`
+				: "";
+		if (!confirm(`声「${voice.name}」を削除しますか?${warning}`)) {
+			return;
+		}
 		await deleteVoice.mutateAsync({ params: { path } });
-		navigate({ to: "/voices" });
+		if (userId) {
+			navigate({
+				to: "/users/$userId",
+				params: { userId },
+				search: { tab: "voices" },
+			});
+		} else {
+			navigate({ to: "/" });
+		}
 	};
 
 	return (
-		<>
-			<h1>{voice.name}</h1>
-			<p className="text-sm text-gray-500">
-				slug: {voice.slug} ・ エンジン: {voice.engine}
-				{voice.voice_id && ` ・ voice_id: ${voice.voice_id}`}
-			</p>
-			{!voice.voice_id && !voice.ref_audio && (
-				<p className="text-sm text-yellow-700">
-					voice_id
-					も参照音声も無いため、この声では音声を生成できません。参照音声をアップロードするか、voice_id
-					を設定してください (irodori で参照音声を使わないなら <code>none</code>
-					)
-				</p>
+		<div className="mx-auto max-w-xl px-6 pt-16 pb-32">
+			{userId && (
+				<Link
+					to="/users/$userId"
+					params={{ userId }}
+					search={{ tab: "voices" }}
+					className="text-sm text-muted-foreground hover:text-foreground"
+				>
+					マイページ
+				</Link>
 			)}
+			<div className="mt-3 flex items-start gap-4">
+				<VoiceIconEditor
+					voiceId={voiceId}
+					file={voice.icon}
+					name={voice.name}
+					editable={editable}
+				/>
+				<h1 className="m-0 min-w-0 flex-1 self-center truncate text-2xl font-semibold tracking-tight">
+					{voice.name}
+				</h1>
+				{editable && (
+					<Button
+						type="submit"
+						form="voice-form"
+						className="self-center"
+						disabled={updateVoice.isPending}
+					>
+						保存
+					</Button>
+				)}
+			</div>
 
-			<VoiceIconField voiceId={voiceId} file={voice.icon} editable={editable} />
-			<VoiceAudioField
-				voiceId={voiceId}
-				field="sample"
-				label="試聴用の音声"
-				file={voice.sample}
-				editable={editable}
-			/>
-			<VoiceAudioField
-				voiceId={voiceId}
-				field="ref_audio"
-				label="参照音声 (声の複製の元。OpenAI 互換のエンジンに同期する。あれば voice_id・caption より優先する。20〜30 秒以上のきれいな音声が安定する。権利と本人の同意があるものだけ)"
-				file={voice.ref_audio}
-				editable={editable}
-			/>
-
-			{editable && <VoicePreview voiceId={voiceId} onSetSeed={handleSetSeed} />}
-
-			{editable && (
-				<>
-					{/* フォームは初期値を state に写すので、試聴のテイクで seed が変わったら作り直す
-					    (古い seed のまま保存して、テイクの seed を戻してしまわないように) */}
-					<VoiceForm
-						key={voice.seed ?? "none"}
-						value={voice}
-						onSubmit={handleSubmit}
-					/>
-					{castIn.length > 0 && (
-						<p className="text-sm text-red-500">
-							この声は次の番組の配役に使われています。削除すると、配役を直すまで音声を生成できません:{" "}
-							{castIn.map((p) => p.title).join("、")}
+			{(!voice.voice_id && !voice.ref_audio) || castIn.length > 0 ? (
+				<div className="mt-6 grid gap-1 text-sm text-warn">
+					{!voice.voice_id && !voice.ref_audio && (
+						<p>
+							voice_id
+							も参照音声も無いので、この声では音声を生成できません。参照音声をアップロードするか、voice_id
+							を設定してください (irodori で参照音声を使わないなら{" "}
+							<code>none</code>)
 						</p>
 					)}
-					<div className="flex items-center">
-						<div className="flex-grow" />
-						<Button className="bg-red-400" onClick={handleDelete}>
-							削除
-						</Button>
+					{castIn.length > 0 && (
+						<p>
+							{castIn.map((p) => p.title).join("、")}{" "}
+							の配役に使われています。削除すると、配役を直すまで音声を生成できません
+						</p>
+					)}
+				</div>
+			) : null}
+
+			<div className="mt-8">
+				{editable ? (
+					// フォームは初期値を state に写すので、試聴のテイクで seed が変わったら作り直す
+					// (古い seed のまま保存して、テイクの seed を戻してしまわないように)
+					<VoiceForm
+						key={voice.seed ?? "none"}
+						id="voice-form"
+						value={voice}
+						onSubmit={handleSubmit}
+						files={
+							<>
+								<VoiceAudioField
+									voiceId={voiceId}
+									field="ref_audio"
+									label="参照音声"
+									emptyText="未設定。wav か mp3、20〜30 秒以上"
+									hint="声の複製の元。OpenAI 互換のエンジンに同期し、あれば voice_id と caption より優先する。きれいな音声ほど安定する。権利と本人の同意がある音声だけ"
+									file={voice.ref_audio}
+									editable
+								/>
+								<VoiceAudioField
+									voiceId={voiceId}
+									field="sample"
+									label="試聴用の音声"
+									hint="声の一覧で再生する短い音声"
+									file={voice.sample}
+									editable
+								/>
+							</>
+						}
+					/>
+				) : (
+					<div className="grid gap-6">
+						<div className="grid gap-1.5 text-sm">
+							<span className="font-medium">slug</span>
+							<span className="font-mono text-foreground/80">{voice.slug}</span>
+						</div>
+						<div className="grid gap-1.5 text-sm">
+							<span className="font-medium">エンジン</span>
+							<span className="text-foreground/80">{voice.engine}</span>
+						</div>
+						<VoiceAudioField
+							voiceId={voiceId}
+							field="sample"
+							label="試聴用の音声"
+							file={voice.sample}
+							editable={false}
+						/>
 					</div>
-				</>
+				)}
+			</div>
+
+			{editable && (
+				<div className="mt-10">
+					<VoicePreview voiceId={voiceId} onSetSeed={handleSetSeed} />
+				</div>
 			)}
-		</>
+
+			{editable && (
+				<div className="mt-10 border-t border-border pt-6">
+					<Button
+						type="button"
+						variant="destructive"
+						className="-ml-4"
+						disabled={deleteVoice.isPending}
+						onClick={() => {
+							handleDelete();
+						}}
+					>
+						声を削除
+					</Button>
+				</div>
+			)}
+		</div>
 	);
 }
