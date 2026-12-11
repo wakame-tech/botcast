@@ -3,7 +3,7 @@ use crate::usecase::task_service::Args;
 use rmcp::{
     ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
-    model::{Extensions, Implementation, ServerInfo},
+    model::{Extensions, Implementation, ServerConfig},
     tool, tool_handler, tool_router,
 };
 use schemars::JsonSchema;
@@ -63,8 +63,8 @@ pub struct BotcastMcpServer {
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for BotcastMcpServer {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo::default().with_server_info(Implementation::new(
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::default().with_server_info(Implementation::new(
             "botcast",
             env!("CARGO_PKG_VERSION"),
         ))

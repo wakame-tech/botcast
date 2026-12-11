@@ -4,12 +4,14 @@
 //!   LLM の出力でアプリの境界（テナントなど）を越えさせない
 //! - ツールの呼び出しは span `execute_tool {name}` にし、`params._meta.traceparent` に今の span の W3C `traceparent` を入れる
 //!   （OpenTelemetry の MCP の semantic conventions）。サーバーが取り出せば、サーバー側の span も同じトレースになる
+//! - つなぐときはまず 2026-07-28 の版の `server/discover` を試し、サーバーが古い版（`initialize` だけ）なら
+//!   `initialize` に戻す。botcast-cms の MCP サーバーは SDK v2 から 2026-07-28 の版にも応える
 
 use crate::trace_context::{record_error, traceparent};
 use anyhow::Context;
 use rmcp::{
-    ServiceExt,
-    model::{CallToolRequestParams, JsonObject, Meta, Tool},
+    ClientLifecycleMode, ClientServiceExt,
+    model::{CallToolRequestParams, ContentBlock, JsonObject, ProtocolVersion, RequestMetaObject, Tool},
     service::RunningService,
     transport::{ConfigureCommandExt, TokioChildProcess},
 };
@@ -50,10 +52,10 @@ fn merge_args(arguments: Value, fixed_args: &JsonObject) -> JsonObject {
 }
 
 /// span の `traceparent` を入れた `_meta`。トレースを送っていなければ `None`
-fn trace_meta(span: &tracing::Span) -> Option<Meta> {
+fn trace_meta(span: &tracing::Span) -> Option<RequestMetaObject> {
     let traceparent = traceparent(span)?;
-    let mut meta = Meta::new();
-    meta.0.insert("traceparent".to_string(), Value::String(traceparent));
+    let mut meta = RequestMetaObject::new();
+    meta.set_traceparent(traceparent);
     Some(meta)
 }
 
@@ -74,7 +76,14 @@ impl McpClient {
         let transport =
             TokioChildProcess::new(command).context("Failed to spawn MCP server process")?;
 
-        let service = ().serve(transport).await.context("Failed to connect to MCP server")?;
+        let lifecycle = ClientLifecycleMode::Auto {
+            preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+            legacy_version: Some(ProtocolVersion::LATEST_WITH_INITIALIZE),
+        };
+        let service = ()
+            .serve_with_lifecycle(transport, lifecycle)
+            .await
+            .context("Failed to connect to MCP server")?;
         let tools = service.list_all_tools().await.context("Failed to list MCP tools")?;
         let tools = tools
             .into_iter()
@@ -132,7 +141,7 @@ impl McpClient {
         &self,
         name: std::borrow::Cow<'static, str>,
         arguments: Value,
-        meta: Option<Meta>,
+        meta: Option<RequestMetaObject>,
     ) -> anyhow::Result<(String, bool)> {
         let mut params =
             CallToolRequestParams::new(name).with_arguments(merge_args(arguments, &self.fixed_args));
@@ -147,7 +156,7 @@ impl McpClient {
             .content
             .iter()
             .filter_map(|c| {
-                if let rmcp::model::RawContent::Text(t) = &c.raw {
+                if let ContentBlock::Text(t) = c {
                     Some(t.text.as_str())
                 } else {
                     None

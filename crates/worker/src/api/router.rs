@@ -135,13 +135,21 @@ fn insert_request_span<B>(mut req: Request<B>) -> Request<B> {
     req
 }
 
-pub(crate) fn routers(provider: Arc<crate::usecase::provider::Provider>) -> Router<Arc<AppState>> {
-    let mcp_server = BotcastMcpServer::new(provider);
-    let mcp_service = StreamableHttpService::new(
-        move || Ok(mcp_server.clone()),
+/// `/mcp` の MCP サーバー（rmcp 3）。2026-07-28 の版（`server/discover`）にはセッションなしで、
+/// 2025 年の版（`initialize`）にはセッション（`Mcp-Session-Id`）ありで応える
+fn mcp_service<S>(server: S) -> StreamableHttpService<S, LocalSessionManager>
+where
+    S: rmcp::ServerHandler + Clone + Send + Sync + 'static,
+{
+    StreamableHttpService::new(
+        move || Ok(server.clone()),
         Arc::new(LocalSessionManager::default()),
         StreamableHttpServerConfig::default(),
-    );
+    )
+}
+
+pub(crate) fn routers(provider: Arc<crate::usecase::provider::Provider>) -> Router<Arc<AppState>> {
+    let mcp_service = mcp_service(BotcastMcpServer::new(provider));
 
     Router::new()
         .route("/version", get(version))
@@ -265,5 +273,107 @@ mod tests {
         let (status, body) = call(Some("good"), "v3", "").await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert!(body["error"].as_str().unwrap().contains("not configured"));
+    }
+
+    /// `/mcp` の組み立て（rmcp 3 の StreamableHttpService）に、ツールを 1 つ持つサーバーを載せる
+    mod mcp {
+        use super::super::mcp_service;
+        use axum::body::Body;
+        use axum::http::{header, Request};
+        use rmcp::{
+            handler::server::router::tool::ToolRouter, model::ServerConfig, tool, tool_handler,
+            tool_router, ServerHandler,
+        };
+        use serde_json::{json, Value};
+        use tower::ServiceExt;
+
+        #[derive(Clone)]
+        struct Echo {
+            tool_router: ToolRouter<Self>,
+        }
+
+        #[tool_router(router = tool_router)]
+        impl Echo {
+            fn new() -> Self {
+                Self {
+                    tool_router: Self::tool_router(),
+                }
+            }
+
+            #[tool(description = "ping")]
+            async fn ping(&self) -> String {
+                "pong".to_string()
+            }
+        }
+
+        #[tool_handler(router = self.tool_router)]
+        impl ServerHandler for Echo {
+            fn get_info(&self) -> ServerConfig {
+                ServerConfig::default()
+            }
+        }
+
+        async fn post(
+            body: Value,
+            headers: &[(&str, &str)],
+        ) -> (axum::http::StatusCode, axum::http::HeaderMap, String) {
+            let mut req = Request::post("/mcp")
+                .header(header::HOST, "localhost")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ACCEPT, "application/json, text/event-stream");
+            for (k, v) in headers {
+                req = req.header(*k, *v);
+            }
+            let res = mcp_service(Echo::new())
+                .oneshot(req.body(Body::from(body.to_string())).unwrap())
+                .await
+                .unwrap();
+            let (parts, body) = res.into_parts();
+            let bytes = axum::body::to_bytes(Body::new(body), usize::MAX)
+                .await
+                .unwrap();
+            (
+                parts.status,
+                parts.headers,
+                String::from_utf8_lossy(&bytes).into_owned(),
+            )
+        }
+
+        #[tokio::test]
+        async fn legacy_initialize_opens_a_session() {
+            let (status, headers, body) = post(
+                json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                    "protocolVersion": "2025-06-18", "capabilities": {},
+                    "clientInfo": {"name": "t", "version": "1"}
+                }}),
+                &[],
+            )
+            .await;
+            assert!(status.is_success(), "{status} {body}");
+            assert!(headers.contains_key("mcp-session-id"), "{headers:?}");
+            assert!(
+                body.contains("\"protocolVersion\":\"2025-06-18\""),
+                "{body}"
+            );
+        }
+
+        #[tokio::test]
+        async fn discover_is_served_without_a_session() {
+            let (status, headers, body) = post(
+                json!({"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {"_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                    "io.modelcontextprotocol/clientInfo": {"name": "t", "version": "1"}
+                }}}),
+                &[
+                    ("mcp-protocol-version", "2026-07-28"),
+                    ("mcp-method", "server/discover"),
+                ],
+            )
+            .await;
+            assert!(status.is_success(), "{status} {body}");
+            assert!(!headers.contains_key("mcp-session-id"), "{headers:?}");
+            assert!(body.contains("2026-07-28"), "{body}");
+        }
     }
 }
