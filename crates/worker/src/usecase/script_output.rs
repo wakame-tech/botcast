@@ -101,8 +101,7 @@ pub(crate) struct ScriptStats {
 
 /// LLM の最終応答の本文を台本として解釈し、episodes のスキーマで検証する
 pub(crate) fn parse_script_output(text: &str) -> anyhow::Result<GeneratedScript> {
-    let out: Value = serde_json::from_str(text.trim())
-        .context("LLM output is not JSON")?;
+    let out: Value = serde_json::from_str(text.trim()).context("LLM output is not JSON")?;
     let validator = jsonschema::validator_for(&script_validation_schema())
         .map_err(|e| anyhow::anyhow!("invalid script output schema: {e}"))?;
     let errors: Vec<String> = validator
@@ -147,7 +146,9 @@ pub(crate) fn parse_script_output(text: &str) -> anyhow::Result<GeneratedScript>
 
 /// エピソードの `data` に台本を書き込む（`sections` を置き換え、`title` があれば更新する）
 pub(crate) fn apply_script(data: &mut Value, script: &GeneratedScript) -> anyhow::Result<()> {
-    let obj = data.as_object_mut().context("episode data is not an object")?;
+    let obj = data
+        .as_object_mut()
+        .context("episode data is not an object")?;
     obj.insert("sections".to_string(), script.sections.clone());
     if let Some(title) = &script.title {
         obj.insert("title".to_string(), Value::String(title.clone()));
@@ -209,8 +210,14 @@ mod tests {
         let schema = script_output_schema();
         let sections = &schema["properties"]["sections"];
         // episodes の Serif / Audio がそのまま入る（oneOf は anyOf に）
-        assert_eq!(sections["items"]["anyOf"][0]["properties"]["type"]["const"], "Serif");
-        assert_eq!(sections["items"]["anyOf"][1]["properties"]["type"]["const"], "Audio");
+        assert_eq!(
+            sections["items"]["anyOf"][0]["properties"]["type"]["const"],
+            "Serif"
+        );
+        assert_eq!(
+            sections["items"]["anyOf"][1]["properties"]["type"]["const"],
+            "Audio"
+        );
         assert!(schema["properties"]["title"].is_object());
         assert_eq!(schema["required"], json!(["sections"]));
         let mut keys = vec![];

@@ -10,14 +10,16 @@
 use crate::trace_context::{record_error, traceparent};
 use anyhow::Context;
 use rmcp::{
-    ClientLifecycleMode, ClientServiceExt,
-    model::{CallToolRequestParams, ContentBlock, JsonObject, ProtocolVersion, RequestMetaObject, Tool},
+    model::{
+        CallToolRequestParams, ContentBlock, JsonObject, ProtocolVersion, RequestMetaObject, Tool,
+    },
     service::RunningService,
     transport::{ConfigureCommandExt, TokioChildProcess},
+    ClientLifecycleMode, ClientServiceExt,
 };
 use serde_json::Value;
 use tokio::process::Command;
-use tracing::{Instrument, field::Empty};
+use tracing::{field::Empty, Instrument};
 
 pub struct McpClient {
     service: RunningService<rmcp::RoleClient, ()>,
@@ -61,7 +63,11 @@ fn trace_meta(span: &tracing::Span) -> Option<RequestMetaObject> {
 
 impl McpClient {
     /// `mcp_cmd mcp_args...` を子プロセスで起動してつなぐ。`fixed_args` は毎回の呼び出しに入れる引数
-    pub async fn new(mcp_cmd: &str, mcp_args: &[&str], fixed_args: JsonObject) -> anyhow::Result<Self> {
+    pub async fn new(
+        mcp_cmd: &str,
+        mcp_args: &[&str],
+        fixed_args: JsonObject,
+    ) -> anyhow::Result<Self> {
         Self::spawn(
             Command::new(mcp_cmd).configure(|cmd| {
                 cmd.args(mcp_args);
@@ -80,11 +86,14 @@ impl McpClient {
             preferred_versions: vec![ProtocolVersion::V_2026_07_28],
             legacy_version: Some(ProtocolVersion::LATEST_WITH_INITIALIZE),
         };
-        let service = ()
-            .serve_with_lifecycle(transport, lifecycle)
+        let service =
+            ().serve_with_lifecycle(transport, lifecycle)
+                .await
+                .context("Failed to connect to MCP server")?;
+        let tools = service
+            .list_all_tools()
             .await
-            .context("Failed to connect to MCP server")?;
-        let tools = service.list_all_tools().await.context("Failed to list MCP tools")?;
+            .context("Failed to list MCP tools")?;
         let tools = tools
             .into_iter()
             .map(|t| strip_fixed_params(t, &fixed_args))
@@ -143,8 +152,8 @@ impl McpClient {
         arguments: Value,
         meta: Option<RequestMetaObject>,
     ) -> anyhow::Result<(String, bool)> {
-        let mut params =
-            CallToolRequestParams::new(name).with_arguments(merge_args(arguments, &self.fixed_args));
+        let mut params = CallToolRequestParams::new(name)
+            .with_arguments(merge_args(arguments, &self.fixed_args));
         params.meta = meta;
         let result = self
             .service
@@ -169,7 +178,10 @@ impl McpClient {
     }
 
     pub async fn close(self) -> anyhow::Result<()> {
-        self.service.cancel().await.context("Failed to close MCP client")?;
+        self.service
+            .cancel()
+            .await
+            .context("Failed to close MCP client")?;
         Ok(())
     }
 }
@@ -181,7 +193,10 @@ mod tests {
     use serde_json::json;
 
     fn fixed() -> JsonObject {
-        json!({ "tenantId": "botcast" }).as_object().cloned().unwrap()
+        json!({ "tenantId": "botcast" })
+            .as_object()
+            .cloned()
+            .unwrap()
     }
 
     #[test]
@@ -195,12 +210,19 @@ mod tests {
             "required": ["tenantId", "collectionId"]
         });
         let schema = schema.as_object().cloned().unwrap();
-        let tool = Tool::new("RecordApi_list", "list records", std::sync::Arc::new(schema));
+        let tool = Tool::new(
+            "RecordApi_list",
+            "list records",
+            std::sync::Arc::new(schema),
+        );
 
         let tool = strip_fixed_params(tool, &fixed());
 
         let props = tool.input_schema["properties"].as_object().unwrap();
-        assert!(!props.contains_key("tenantId"), "tenantId を LLM に見せない");
+        assert!(
+            !props.contains_key("tenantId"),
+            "tenantId を LLM に見せない"
+        );
         assert!(props.contains_key("collectionId"));
         let required: Vec<&str> = tool.input_schema["required"]
             .as_array()
@@ -213,18 +235,35 @@ mod tests {
 
     #[test]
     fn strip_fixed_params_keeps_schema_without_fixed_args() {
-        let schema = json!({ "type": "object", "properties": { "tenantId": {} }, "required": ["tenantId"] });
-        let tool = Tool::new("t", "d", std::sync::Arc::new(schema.as_object().cloned().unwrap()));
+        let schema =
+            json!({ "type": "object", "properties": { "tenantId": {} }, "required": ["tenantId"] });
+        let tool = Tool::new(
+            "t",
+            "d",
+            std::sync::Arc::new(schema.as_object().cloned().unwrap()),
+        );
         let tool = strip_fixed_params(tool, &JsonObject::new());
-        assert!(tool.input_schema["properties"].as_object().unwrap().contains_key("tenantId"));
+        assert!(tool.input_schema["properties"]
+            .as_object()
+            .unwrap()
+            .contains_key("tenantId"));
     }
 
     #[test]
     fn merge_args_overrides_llm_values_with_fixed_args() {
-        let merged = merge_args(json!({ "tenantId": "other", "collectionId": "c" }), &fixed());
-        assert_eq!(Value::Object(merged), json!({ "tenantId": "botcast", "collectionId": "c" }));
+        let merged = merge_args(
+            json!({ "tenantId": "other", "collectionId": "c" }),
+            &fixed(),
+        );
+        assert_eq!(
+            Value::Object(merged),
+            json!({ "tenantId": "botcast", "collectionId": "c" })
+        );
         // オブジェクトでない引数は空として扱う
-        assert_eq!(Value::Object(merge_args(json!(null), &fixed())), json!({ "tenantId": "botcast" }));
+        assert_eq!(
+            Value::Object(merge_args(json!(null), &fixed())),
+            json!({ "tenantId": "botcast" })
+        );
     }
 
     #[test]

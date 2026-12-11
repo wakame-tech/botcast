@@ -3,7 +3,9 @@
 use super::cms_client::{CmsClient, ListQuery};
 use super::episode_generation::ScheduleConfig;
 use super::task_service::{Args, QUEUE_NAME};
-use agent_kit::schedule::{parse_cron, DesiredSchedule, ScheduleSource, ScheduleSync, ScheduleTarget};
+use agent_kit::schedule::{
+    parse_cron, DesiredSchedule, ScheduleSource, ScheduleSync, ScheduleTarget,
+};
 use async_trait::async_trait;
 use kafru::database::Db;
 use serde_json::Value;
@@ -107,9 +109,18 @@ mod tests {
     #[test]
     fn desired_schedules_picks_enabled_valid_ones() {
         let podcasts = vec![
-            podcast("a", json!({ "cron": "0 0 12 * * Fri *", "script_id": "s", "enabled": true })),
-            podcast("b", json!({ "cron": "0 0 12 * * Fri *", "script_id": "s", "enabled": false })),
-            podcast("c", json!({ "cron": "bad", "script_id": "s", "enabled": true })),
+            podcast(
+                "a",
+                json!({ "cron": "0 0 12 * * Fri *", "script_id": "s", "enabled": true }),
+            ),
+            podcast(
+                "b",
+                json!({ "cron": "0 0 12 * * Fri *", "script_id": "s", "enabled": false }),
+            ),
+            podcast(
+                "c",
+                json!({ "cron": "bad", "script_id": "s", "enabled": true }),
+            ),
             podcast("d", json!({ "cron": "0 0 12 * * Fri *", "enabled": true })),
             json!({ "id": "e", "data": { "title": "t" } }),
         ];
@@ -120,7 +131,10 @@ mod tests {
                 cron: "0 0 12 * * Fri *".to_string(),
                 parameters: HashMap::from([(
                     "args".to_string(),
-                    serde_json::to_value(Args::GenerateEpisode { podcast_id: "a".to_string() }).unwrap(),
+                    serde_json::to_value(Args::GenerateEpisode {
+                        podcast_id: "a".to_string()
+                    })
+                    .unwrap(),
                 )]),
             }]
         );
@@ -129,15 +143,33 @@ mod tests {
     #[test]
     fn desired_schedules_accepts_llm_mode_without_script() {
         let podcasts = vec![
-            podcast("llm", json!({ "cron": "0 0 22 * * Sun *", "enabled": true, "generator": "llm", "prompt": "今週の記事を紹介して" })),
+            podcast(
+                "llm",
+                json!({ "cron": "0 0 22 * * Sun *", "enabled": true, "generator": "llm", "prompt": "今週の記事を紹介して" }),
+            ),
             // llm で prompt が無い・空なら動かせない
-            podcast("noprompt", json!({ "cron": "0 0 22 * * Sun *", "enabled": true, "generator": "llm" })),
-            podcast("blank", json!({ "cron": "0 0 22 * * Sun *", "enabled": true, "generator": "llm", "prompt": "  " })),
+            podcast(
+                "noprompt",
+                json!({ "cron": "0 0 22 * * Sun *", "enabled": true, "generator": "llm" }),
+            ),
+            podcast(
+                "blank",
+                json!({ "cron": "0 0 22 * * Sun *", "enabled": true, "generator": "llm", "prompt": "  " }),
+            ),
             // 明示した script は今までどおり script_id が要る
-            podcast("script", json!({ "cron": "0 0 22 * * Sun *", "enabled": true, "generator": "script" })),
-            podcast("unknown", json!({ "cron": "0 0 22 * * Sun *", "enabled": true, "generator": "x", "script_id": "s" })),
+            podcast(
+                "script",
+                json!({ "cron": "0 0 22 * * Sun *", "enabled": true, "generator": "script" }),
+            ),
+            podcast(
+                "unknown",
+                json!({ "cron": "0 0 22 * * Sun *", "enabled": true, "generator": "x", "script_id": "s" }),
+            ),
         ];
-        let names: Vec<String> = desired_schedules(&podcasts).into_iter().map(|d| d.name).collect();
+        let names: Vec<String> = desired_schedules(&podcasts)
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
         assert_eq!(names, vec!["podcast:llm".to_string()]);
     }
 }

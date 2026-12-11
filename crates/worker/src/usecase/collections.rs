@@ -154,7 +154,13 @@ pub(crate) fn initial_llm_models() -> Vec<Value> {
 /// `llm_models` が空なら初期データを入れる（管理者が編集・削除したあとは触らない）
 async fn seed_llm_models(cms: &CmsClient) -> anyhow::Result<()> {
     let existing = cms
-        .list_records(LLM_MODELS, &ListQuery { limit: Some(1), ..Default::default() })
+        .list_records(
+            LLM_MODELS,
+            &ListQuery {
+                limit: Some(1),
+                ..Default::default()
+            },
+        )
         .await?;
     if !existing.is_empty() {
         return Ok(());
@@ -308,7 +314,9 @@ pub(crate) fn mails_schema(episodes_id: &str) -> Value {
 pub(crate) async fn seed(cms: &CmsClient) -> anyhow::Result<()> {
     cms.ensure_collection("voices", voices_schema(), voices_access())
         .await?;
-    let scripts = cms.ensure_collection("scripts", scripts_schema(), access()).await?;
+    let scripts = cms
+        .ensure_collection("scripts", scripts_schema(), access())
+        .await?;
     let podcasts = cms
         .ensure_collection("podcasts", podcasts_schema(&scripts), access())
         .await?;
@@ -354,30 +362,50 @@ mod tests {
     fn episodes_reference_podcasts_and_type_sections() {
         let s = episodes_schema("pc1");
         assert_eq!(s["properties"]["podcast_id"]["x-ref"], "pc1");
-        assert!(valid(&s, json!({ "title": "t", "podcast_id": "p", "sections": [
-            { "type": "Serif", "speaker": "3", "text": "a" },
-            { "type": "Audio", "url": "u", "from": 1.5 }
-        ]})));
-        assert!(!valid(&s, json!({ "title": "t", "podcast_id": "p", "sections": [{ "type": "Serif" }] })));
-        assert!(!valid(&s, json!({ "title": "t", "podcast_id": "p", "user_id": "u" })));
+        assert!(valid(
+            &s,
+            json!({ "title": "t", "podcast_id": "p", "sections": [
+                { "type": "Serif", "speaker": "3", "text": "a" },
+                { "type": "Audio", "url": "u", "from": 1.5 }
+            ]})
+        ));
+        assert!(!valid(
+            &s,
+            json!({ "title": "t", "podcast_id": "p", "sections": [{ "type": "Serif" }] })
+        ));
+        assert!(!valid(
+            &s,
+            json!({ "title": "t", "podcast_id": "p", "user_id": "u" })
+        ));
     }
 
     #[test]
     fn episodes_accept_style_and_keep_legacy_sections() {
         let s = episodes_schema("pc1");
         // 旧形式（VOICEVOX のスタイル ID・style なし）はそのまま通る
-        assert!(valid(&s, json!({ "title": "t", "podcast_id": "p", "sections": [
-            { "type": "Serif", "speaker": "3", "text": "a" }
-        ]})));
-        assert!(valid(&s, json!({ "title": "t", "podcast_id": "p", "sections": [
-            { "type": "Serif", "speaker": "host", "text": "a", "style": "元気に" }
-        ]})));
-        assert!(!valid(&s, json!({ "title": "t", "podcast_id": "p", "sections": [
-            { "type": "Serif", "speaker": "host", "text": "a", "style": 1 }
-        ]})));
-        let style = |n: usize| json!({ "title": "t", "podcast_id": "p", "sections": [
-            { "type": "Serif", "speaker": "host", "text": "a", "style": "あ".repeat(n) }
-        ]});
+        assert!(valid(
+            &s,
+            json!({ "title": "t", "podcast_id": "p", "sections": [
+                { "type": "Serif", "speaker": "3", "text": "a" }
+            ]})
+        ));
+        assert!(valid(
+            &s,
+            json!({ "title": "t", "podcast_id": "p", "sections": [
+                { "type": "Serif", "speaker": "host", "text": "a", "style": "元気に" }
+            ]})
+        ));
+        assert!(!valid(
+            &s,
+            json!({ "title": "t", "podcast_id": "p", "sections": [
+                { "type": "Serif", "speaker": "host", "text": "a", "style": 1 }
+            ]})
+        ));
+        let style = |n: usize| {
+            json!({ "title": "t", "podcast_id": "p", "sections": [
+                { "type": "Serif", "speaker": "host", "text": "a", "style": "あ".repeat(n) }
+            ]})
+        };
         assert!(valid(&s, style(STYLE_MAX_LENGTH as usize)));
         assert!(!valid(&s, style(STYLE_MAX_LENGTH as usize + 1)));
     }
@@ -386,34 +414,73 @@ mod tests {
     fn podcasts_accept_cast_and_keep_legacy_records() {
         let s = podcasts_schema("sc1");
         assert!(valid(&s, json!({ "title": "t", "icon": "🎙️" })));
-        assert!(valid(&s, json!({ "title": "t", "icon": "🎙️", "cast": { "ホスト": "zundamon" } })));
-        assert!(!valid(&s, json!({ "title": "t", "icon": "🎙️", "cast": { "ホスト": 3 } })));
+        assert!(valid(
+            &s,
+            json!({ "title": "t", "icon": "🎙️", "cast": { "ホスト": "zundamon" } })
+        ));
+        assert!(!valid(
+            &s,
+            json!({ "title": "t", "icon": "🎙️", "cast": { "ホスト": 3 } })
+        ));
         // 数字だけの別名は旧形式の speaker と取り違えるので不可
-        assert!(!valid(&s, json!({ "title": "t", "icon": "🎙️", "cast": { "3": "zundamon" } })));
-        assert!(!valid(&s, json!({ "title": "t", "icon": "🎙️", "cast": { "": "zundamon" } })));
-        assert!(valid(&s, json!({ "title": "t", "icon": "🎙️", "cast": { "3号": "zundamon" } })));
+        assert!(!valid(
+            &s,
+            json!({ "title": "t", "icon": "🎙️", "cast": { "3": "zundamon" } })
+        ));
+        assert!(!valid(
+            &s,
+            json!({ "title": "t", "icon": "🎙️", "cast": { "": "zundamon" } })
+        ));
+        assert!(valid(
+            &s,
+            json!({ "title": "t", "icon": "🎙️", "cast": { "3号": "zundamon" } })
+        ));
     }
 
     #[test]
     fn voices_require_slug_name_engine() {
         let s = voices_schema();
         assert_eq!(s["x-unique"], json!([["slug"]]));
-        assert!(valid(&s, json!({ "slug": "zundamon", "name": "ずんだもん", "engine": "voicevox", "voice_id": "3" })));
+        assert!(valid(
+            &s,
+            json!({ "slug": "zundamon", "name": "ずんだもん", "engine": "voicevox", "voice_id": "3" })
+        ));
         let file = json!({ "pointer": "images:/c/r/ref_audio", "content_type": "audio/wav", "size": 1, "url": "/x" });
-        assert!(valid(&s, json!({
-            "slug": "narrator-1", "name": "語り", "engine": "irodori",
-            "styles": { "ささやき": "22" }, "ref_audio": file, "sample": file,
-            "params": { "speed": 1.1, "extra": { "k": 1 } }, "seed": 42, "caption": "落ち着いた声"
-        })));
+        assert!(valid(
+            &s,
+            json!({
+                "slug": "narrator-1", "name": "語り", "engine": "irodori",
+                "styles": { "ささやき": "22" }, "ref_audio": file, "sample": file,
+                "params": { "speed": 1.1, "extra": { "k": 1 } }, "seed": 42, "caption": "落ち着いた声"
+            })
+        ));
         assert!(!valid(&s, json!({ "slug": "a", "name": "n" })));
-        assert!(!valid(&s, json!({ "slug": "Bad Slug", "name": "n", "engine": "e" })));
-        assert!(!valid(&s, json!({ "slug": "3", "name": "n", "engine": "e" })));
-        assert!(!valid(&s, json!({ "slug": "a", "name": "n", "engine": "e", "params": { "rate": 1 } })));
-        assert!(!valid(&s, json!({ "slug": "a", "name": "n", "engine": "e", "user_id": "u" })));
+        assert!(!valid(
+            &s,
+            json!({ "slug": "Bad Slug", "name": "n", "engine": "e" })
+        ));
+        assert!(!valid(
+            &s,
+            json!({ "slug": "3", "name": "n", "engine": "e" })
+        ));
+        assert!(!valid(
+            &s,
+            json!({ "slug": "a", "name": "n", "engine": "e", "params": { "rate": 1 } })
+        ));
+        assert!(!valid(
+            &s,
+            json!({ "slug": "a", "name": "n", "engine": "e", "user_id": "u" })
+        ));
         // ファイルのフィールドは CMS のファイルの形だけ
         for field in ["ref_audio", "sample", "icon"] {
-            assert!(!valid(&s, json!({ "slug": "a", "name": "n", "engine": "e", field: {} })));
-            assert!(!valid(&s, json!({ "slug": "a", "name": "n", "engine": "e", field: { "url": "/x" } })));
+            assert!(!valid(
+                &s,
+                json!({ "slug": "a", "name": "n", "engine": "e", field: {} })
+            ));
+            assert!(!valid(
+                &s,
+                json!({ "slug": "a", "name": "n", "engine": "e", field: { "url": "/x" } })
+            ));
         }
     }
 
@@ -422,7 +489,8 @@ mod tests {
         let s = voices_schema();
         let audio = json!({ "pointer": "images:/c/r/sample", "content_type": "audio/wav", "size": 1, "url": "/x" });
         // icon を足す前のレコードはそのまま通る
-        let existing = json!({ "slug": "narrator", "name": "語り", "engine": "irodori", "sample": audio });
+        let existing =
+            json!({ "slug": "narrator", "name": "語り", "engine": "irodori", "sample": audio });
         assert!(valid(&s, existing.clone()));
         let mut with_icon = existing;
         with_icon["icon"] = json!({ "pointer": "images:/c/r/icon", "content_type": "image/png", "size": 1, "url": "/y" });
@@ -458,8 +526,14 @@ mod tests {
             assert!(valid(&s, m.clone()), "{m}");
         }
         assert_eq!(models.iter().filter(|m| m["default"] == true).count(), 1);
-        assert!(!valid(&s, json!({ "model_id": "x", "name": "n", "provider": "openai", "default": false, "enabled": true })));
-        assert!(!valid(&s, json!({ "model_id": "", "name": "n", "provider": "anthropic", "default": false, "enabled": true })));
+        assert!(!valid(
+            &s,
+            json!({ "model_id": "x", "name": "n", "provider": "openai", "default": false, "enabled": true })
+        ));
+        assert!(!valid(
+            &s,
+            json!({ "model_id": "", "name": "n", "provider": "anthropic", "default": false, "enabled": true })
+        ));
     }
 
     #[test]
@@ -474,11 +548,20 @@ mod tests {
     #[test]
     fn podcasts_reference_scripts_in_schedule() {
         let s = podcasts_schema("sc1");
-        assert_eq!(s["properties"]["schedule"]["properties"]["script_id"]["x-ref"], "sc1");
-        assert!(valid(&s, json!({ "title": "t", "icon": "🎙️", "schedule": {
-            "cron": "0 0 0 * * ? *", "script_id": "s", "enabled": true, "arguments": { "n": 1 }
-        }})));
-        assert!(!valid(&s, json!({ "title": "t", "icon": "🎙️", "user_id": "u" })));
+        assert_eq!(
+            s["properties"]["schedule"]["properties"]["script_id"]["x-ref"],
+            "sc1"
+        );
+        assert!(valid(
+            &s,
+            json!({ "title": "t", "icon": "🎙️", "schedule": {
+                "cron": "0 0 0 * * ? *", "script_id": "s", "enabled": true, "arguments": { "n": 1 }
+            }})
+        ));
+        assert!(!valid(
+            &s,
+            json!({ "title": "t", "icon": "🎙️", "user_id": "u" })
+        ));
     }
 
     #[test]
@@ -489,20 +572,35 @@ mod tests {
             json!({ "cron": "0 0 12 * * Fri *", "script_id": "s", "enabled": true }),
             json!({ "cron": "0 0 12 * * Fri *", "script_id": "s", "enabled": false, "arguments": {} }),
         ] {
-            assert!(valid(&s, json!({ "title": "t", "icon": "🎙️", "schedule": schedule })), "{schedule}");
+            assert!(
+                valid(
+                    &s,
+                    json!({ "title": "t", "icon": "🎙️", "schedule": schedule })
+                ),
+                "{schedule}"
+            );
         }
         // script（既定）は今までどおり script_id が要る
-        assert!(!valid(&s, json!({ "title": "t", "icon": "🎙️", "schedule": {
-            "cron": "0 0 12 * * Fri *", "enabled": true
-        }})));
-        assert!(!valid(&s, json!({ "title": "t", "icon": "🎙️", "schedule": {
-            "cron": "0 0 12 * * Fri *", "enabled": true, "generator": "script"
-        }})));
+        assert!(!valid(
+            &s,
+            json!({ "title": "t", "icon": "🎙️", "schedule": {
+                "cron": "0 0 12 * * Fri *", "enabled": true
+            }})
+        ));
+        assert!(!valid(
+            &s,
+            json!({ "title": "t", "icon": "🎙️", "schedule": {
+                "cron": "0 0 12 * * Fri *", "enabled": true, "generator": "script"
+            }})
+        ));
         // script モードでも事前に取得する資料を渡せる
-        assert!(valid(&s, json!({ "title": "t", "icon": "🎙️", "schedule": {
-            "cron": "0 0 12 * * Fri *", "enabled": true, "script_id": "s",
-            "sources": ["https://zenn.dev/api/articles?order=weekly&count=5"]
-        }})));
+        assert!(valid(
+            &s,
+            json!({ "title": "t", "icon": "🎙️", "schedule": {
+                "cron": "0 0 12 * * Fri *", "enabled": true, "script_id": "s",
+                "sources": ["https://zenn.dev/api/articles?order=weekly&count=5"]
+            }})
+        ));
     }
 
     #[test]
@@ -513,21 +611,33 @@ mod tests {
             "prompt": "今週の Zenn の人気記事を紹介して",
             "sources": ["https://zenn.dev/api/articles?order=weekly&count=5"]
         });
-        assert!(valid(&s, json!({ "title": "t", "icon": "🎙️", "schedule": llm })));
+        assert!(valid(
+            &s,
+            json!({ "title": "t", "icon": "🎙️", "schedule": llm })
+        ));
         // llm は script_id が要らず、prompt が要る
         let mut no_prompt = llm.clone();
         no_prompt.as_object_mut().unwrap().remove("prompt");
-        assert!(!valid(&s, json!({ "title": "t", "icon": "🎙️", "schedule": no_prompt })));
+        assert!(!valid(
+            &s,
+            json!({ "title": "t", "icon": "🎙️", "schedule": no_prompt })
+        ));
         for (k, v) in [
             ("generator", json!("other")),
             ("sources", json!(["http://zenn.dev/"])),
             ("sources", json!(vec!["https://zenn.dev/"; MAX_SOURCES + 1])),
-            ("prompt", json!("あ".repeat(SCHEDULE_PROMPT_MAX_LENGTH as usize + 1))),
+            (
+                "prompt",
+                json!("あ".repeat(SCHEDULE_PROMPT_MAX_LENGTH as usize + 1)),
+            ),
             ("model", json!("x")),
         ] {
             let mut bad = llm.clone();
             bad[k] = v;
-            assert!(!valid(&s, json!({ "title": "t", "icon": "🎙️", "schedule": bad })), "{k}");
+            assert!(
+                !valid(&s, json!({ "title": "t", "icon": "🎙️", "schedule": bad })),
+                "{k}"
+            );
         }
     }
 
@@ -535,9 +645,22 @@ mod tests {
     fn fetch_allowed_hosts_are_admin_managed_domains() {
         let s = fetch_allowed_hosts_schema();
         assert_eq!(s["x-unique"], json!([["host"]]));
-        assert!(valid(&s, json!({ "host": "zenn.dev", "enabled": true, "description": "Zenn" })));
-        for host in ["https://zenn.dev", "zenn.dev/api", "Zenn.dev", "localhost", "zenn.dev:443", ""] {
-            assert!(!valid(&s, json!({ "host": host, "enabled": true })), "{host}");
+        assert!(valid(
+            &s,
+            json!({ "host": "zenn.dev", "enabled": true, "description": "Zenn" })
+        ));
+        for host in [
+            "https://zenn.dev",
+            "zenn.dev/api",
+            "Zenn.dev",
+            "localhost",
+            "zenn.dev:443",
+            "",
+        ] {
+            assert!(
+                !valid(&s, json!({ "host": host, "enabled": true })),
+                "{host}"
+            );
         }
         assert!(!valid(&s, json!({ "host": "zenn.dev" })));
     }
@@ -546,8 +669,14 @@ mod tests {
     fn mails_reference_episodes_without_podcast_id() {
         let s = mails_schema("ep1");
         assert_eq!(s["properties"]["episode_id"]["x-ref"], "ep1");
-        assert!(valid(&s, json!({ "episode_id": "e", "radio_name": "r", "body": "b" })));
-        assert!(!valid(&s, json!({ "episode_id": "e", "radio_name": "r", "body": "b", "podcast_id": "p" })));
+        assert!(valid(
+            &s,
+            json!({ "episode_id": "e", "radio_name": "r", "body": "b" })
+        ));
+        assert!(!valid(
+            &s,
+            json!({ "episode_id": "e", "radio_name": "r", "body": "b", "podcast_id": "p" })
+        ));
     }
 
     /// `CMS_URL` / `CMS_TENANT` / `API_KEY` の CMS に seed する（既存コレクションの更新も確かめる）
@@ -564,13 +693,22 @@ mod tests {
     fn episodes_accept_uploaded_file_fields() {
         let s = episodes_schema("p1");
         let file = json!({ "pointer": "images:/c/r/audio", "content_type": "audio/mpeg", "size": 1, "url": "/x" });
-        assert!(valid(&s, json!({ "title": "t", "podcast_id": "p", "audio": file, "srt": file })));
+        assert!(valid(
+            &s,
+            json!({ "title": "t", "podcast_id": "p", "audio": file, "srt": file })
+        ));
     }
 
     #[test]
     fn scripts_reject_user_id() {
         let s = scripts_schema();
-        assert!(valid(&s, json!({ "title": "t", "template": "x", "arguments": {} })));
-        assert!(!valid(&s, json!({ "title": "t", "template": "x", "user_id": "u" })));
+        assert!(valid(
+            &s,
+            json!({ "title": "t", "template": "x", "arguments": {} })
+        ));
+        assert!(!valid(
+            &s,
+            json!({ "title": "t", "template": "x", "user_id": "u" })
+        ));
     }
 }

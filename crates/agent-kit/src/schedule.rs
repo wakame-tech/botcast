@@ -57,8 +57,13 @@ pub struct CurrentSchedule {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ScheduleChange {
     Create(DesiredSchedule),
-    Recreate { id: String, desired: DesiredSchedule },
-    Remove { id: String },
+    Recreate {
+        id: String,
+        desired: DesiredSchedule,
+    },
+    Remove {
+        id: String,
+    },
 }
 
 /// 求められるスケジュールと登録済みのスケジュールの差分
@@ -261,7 +266,9 @@ mod tests {
                     id: "kafru_schedules:changed".to_string(),
                     desired: desired("changed", "0 0 13 * * Fri *"),
                 },
-                ScheduleChange::Remove { id: "kafru_schedules:gone".to_string() },
+                ScheduleChange::Remove {
+                    id: "kafru_schedules:gone".to_string()
+                },
             ]
         );
     }

@@ -81,7 +81,10 @@ async fn run(mut params: HashMap<String, Value>, queue_id: Option<RecordId>) -> 
                 trace_context::TRACEPARENT_PARAM.to_string(),
                 Value::String(traceparent),
             );
-            if let Err(e) = task_service.update_params(job_id.clone(), params.clone()).await {
+            if let Err(e) = task_service
+                .update_params(job_id.clone(), params.clone())
+                .await
+            {
                 tracing::warn!("Failed to record trace id: {e}");
             }
         }

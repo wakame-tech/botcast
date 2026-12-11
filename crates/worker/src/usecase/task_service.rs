@@ -28,6 +28,8 @@ pub(crate) const QUEUE_NAME: &str = "botcast-worker-default";
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type")]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+// バリアント名がキューのペイロードの `type` (`generateAudio` など) になるので、接頭辞の Generate を外さない
+#[allow(clippy::enum_variant_names)]
 pub(crate) enum Args {
     GenerateAudio {
         episode_id: String,
@@ -270,11 +272,7 @@ impl TaskService {
         let mut system = script_system_prompt(!cast.is_empty());
         system.push_str(FETCH_URL_SYSTEM_PROMPT);
 
-        let mut full_prompt = format!(
-            "エピソードID: {}\n\n{}",
-            episode_id,
-            prompt
-        );
+        let mut full_prompt = format!("エピソードID: {}\n\n{}", episode_id, prompt);
         if let Some(cast) = cast_prompt(&cast) {
             full_prompt.push_str("\n\n");
             full_prompt.push_str(&cast);
@@ -447,7 +445,9 @@ mod tests {
             ),
             (
                 "ゲスト".to_string(),
-                Some(voice(serde_json::json!({ "slug": "g", "name": "語り", "engine": "irodori" }))),
+                Some(voice(
+                    serde_json::json!({ "slug": "g", "name": "語り", "engine": "irodori" }),
+                )),
             ),
             ("代役".to_string(), None),
         ];
@@ -509,7 +509,10 @@ mod tests {
         }
     }
 
-    fn run_script_then_audio(script: Result<(), Error>, generate_audio: bool) -> (Result<(), Error>, bool) {
+    fn run_script_then_audio(
+        script: Result<(), Error>,
+        generate_audio: bool,
+    ) -> (Result<(), Error>, bool) {
         let audio_called = std::cell::Cell::new(false);
         let result = futures::executor::block_on(script_then_audio(
             async { script },
@@ -605,7 +608,9 @@ mod tests {
 
     #[test]
     fn args_generate_audio_serializes_correctly() {
-        let args = Args::GenerateAudio { episode_id: "ep1".to_string() };
+        let args = Args::GenerateAudio {
+            episode_id: "ep1".to_string(),
+        };
         let json = serde_json::to_value(&args).unwrap();
         assert_eq!(json["type"], "generateAudio");
         assert!(json["episodeId"].is_string());
@@ -627,7 +632,9 @@ mod tests {
 
     #[test]
     fn args_generate_episode_serializes_correctly() {
-        let args = Args::GenerateEpisode { podcast_id: "p1".to_string() };
+        let args = Args::GenerateEpisode {
+            podcast_id: "p1".to_string(),
+        };
         let json = serde_json::to_value(&args).unwrap();
         assert_eq!(json["type"], "generateEpisode");
         assert_eq!(json["podcastId"], "p1");

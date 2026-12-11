@@ -1,10 +1,9 @@
 use crate::usecase::provider::Provider;
 use crate::usecase::task_service::Args;
 use rmcp::{
-    ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     model::{Extensions, Implementation, ServerConfig},
-    tool, tool_handler, tool_router,
+    tool, tool_handler, tool_router, ServerHandler,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -64,10 +63,8 @@ pub struct BotcastMcpServer {
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for BotcastMcpServer {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::default().with_server_info(Implementation::new(
-            "botcast",
-            env!("CARGO_PKG_VERSION"),
-        ))
+        ServerConfig::default()
+            .with_server_info(Implementation::new("botcast", env!("CARGO_PKG_VERSION")))
     }
 }
 
@@ -124,7 +121,9 @@ impl BotcastMcpServer {
             .await
     }
 
-    #[tool(description = "番組の定期実行の設定（スクリプトまたは LLM）で新しいエピソードを作り、音声まで生成するジョブをエンキューします")]
+    #[tool(
+        description = "番組の定期実行の設定（スクリプトまたは LLM）で新しいエピソードを作り、音声まで生成するジョブをエンキューします"
+    )]
     pub async fn generate_episode(
         &self,
         params: Parameters<GenerateEpisodeParams>,

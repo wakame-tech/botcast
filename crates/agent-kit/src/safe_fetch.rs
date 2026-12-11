@@ -260,9 +260,7 @@ pub fn check_url(url: &str, allowed_hosts: &[String]) -> anyhow::Result<Url> {
         bail!("only port {HTTPS_PORT} can be fetched: {url}");
     }
     if !allowed_hosts.contains(&host) {
-        bail!(
-            "host {host} is not in the allowed hosts"
-        );
+        bail!("host {host} is not in the allowed hosts");
     }
     Ok(url)
 }
@@ -274,7 +272,10 @@ pub fn pick_addr(host: &str, addrs: &[SocketAddr]) -> anyhow::Result<SocketAddr>
     };
     if let Some(bad) = addrs.iter().find(|a| !is_public_ip(a.ip())) {
         // アドレスはログにだけ出し、エラー（LLM・ジョブの結果に入る）には入れない
-        tracing::warn!("refusing to fetch {host}: resolved to non-public address {}", bad.ip());
+        tracing::warn!(
+            "refusing to fetch {host}: resolved to non-public address {}",
+            bad.ip()
+        );
         bail!("{host} resolves to a non-public address");
     }
     Ok(*first)
@@ -316,9 +317,8 @@ fn is_public_ipv6(ip: Ipv6Addr) -> bool {
         return is_public_ipv4(v4);
     }
     let s = ip.segments();
-    let embedded_v4 = |hi: u16, lo: u16| {
-        Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8)
-    };
+    let embedded_v4 =
+        |hi: u16, lo: u16| Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8);
     // グローバルユニキャスト 2000::/3 以外（::1・::・fc00::/7・fe80::/10・ff00::/8・IPv4 互換など）は拒否
     if (s[0] & 0xe000) != 0x2000 {
         // NAT64 64:ff9b::/96 は中の IPv4 で判断する
@@ -426,10 +426,7 @@ impl UrlFetcher for SafeFetcher {
             otel.status_code = Empty,
             otel.status_message = Empty,
         );
-        let result = self
-            .fetch_inner(url, &span)
-            .instrument(span.clone())
-            .await;
+        let result = self.fetch_inner(url, &span).instrument(span.clone()).await;
         if let Err(e) = &result {
             record_error(&span, &format!("{e:#}"));
         }
@@ -540,7 +537,11 @@ mod tests {
     #[test]
     fn check_url_allows_only_listed_https_hosts() {
         let allowed = hosts(&["zenn.dev"]);
-        assert!(check_url("https://zenn.dev/api/articles?order=weekly&count=5", &allowed).is_ok());
+        assert!(check_url(
+            "https://zenn.dev/api/articles?order=weekly&count=5",
+            &allowed
+        )
+        .is_ok());
         assert!(check_url("https://ZENN.dev./api", &allowed).is_ok());
         assert!(check_url("https://zenn.dev:443/api", &allowed).is_ok());
         for (url, want) in [
@@ -549,7 +550,10 @@ mod tests {
             ("https://evil.example/api", "not in the allowed hosts"),
             // サブドメイン・似たドメインは別のホスト
             ("https://api.zenn.dev/a", "not in the allowed hosts"),
-            ("https://zenn.dev.evil.example/a", "not in the allowed hosts"),
+            (
+                "https://zenn.dev.evil.example/a",
+                "not in the allowed hosts",
+            ),
             ("https://zenn.dev:8443/api", "only port 443"),
             ("https://user:pass@zenn.dev/api", "credentials"),
             ("https://127.0.0.1/", "IP address"),
@@ -567,18 +571,49 @@ mod tests {
     #[test]
     fn rejects_non_public_addresses() {
         for ip in [
-            "127.0.0.1", "10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.1.1",
-            "169.254.169.254", "100.64.0.1", "100.127.255.255", "0.0.0.0", "0.1.2.3",
-            "255.255.255.255", "224.0.0.1", "240.0.0.1", "192.0.0.1", "198.18.0.1",
-            "192.0.2.1", "::1", "::", "fc00::1", "fd00:ec2::254", "fe80::1", "fec0::1",
-            "ff02::1", "::ffff:127.0.0.1", "::ffff:169.254.169.254", "::127.0.0.1",
-            "64:ff9b::a9fe:a9fe", "2002:7f00:1::1", "2001:db8::1", "2001::1",
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "100.127.255.255",
+            "0.0.0.0",
+            "0.1.2.3",
+            "255.255.255.255",
+            "224.0.0.1",
+            "240.0.0.1",
+            "192.0.0.1",
+            "198.18.0.1",
+            "192.0.2.1",
+            "::1",
+            "::",
+            "fc00::1",
+            "fd00:ec2::254",
+            "fe80::1",
+            "fec0::1",
+            "ff02::1",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+            "::127.0.0.1",
+            "64:ff9b::a9fe:a9fe",
+            "2002:7f00:1::1",
+            "2001:db8::1",
+            "2001::1",
         ] {
             assert!(!is_public_ip(ip.parse().unwrap()), "{ip}");
         }
         for ip in [
-            "8.8.8.8", "1.1.1.1", "172.32.0.1", "100.128.0.1", "34.117.59.81",
-            "2606:4700::1111", "::ffff:8.8.8.8", "64:ff9b::808:808", "2002:808:808::1",
+            "8.8.8.8",
+            "1.1.1.1",
+            "172.32.0.1",
+            "100.128.0.1",
+            "34.117.59.81",
+            "2606:4700::1111",
+            "::ffff:8.8.8.8",
+            "64:ff9b::808:808",
+            "2002:808:808::1",
         ] {
             assert!(is_public_ip(ip.parse().unwrap()), "{ip}");
         }
@@ -590,7 +625,10 @@ mod tests {
 
     #[test]
     fn pick_addr_requires_every_address_to_be_public() {
-        assert_eq!(pick_addr("h", &[sa("8.8.8.8:443")]).unwrap(), sa("8.8.8.8:443"));
+        assert_eq!(
+            pick_addr("h", &[sa("8.8.8.8:443")]).unwrap(),
+            sa("8.8.8.8:443")
+        );
         // 1 つでも内部のアドレスが混ざれば拒否する（どれに繋がるか分からないため）
         let err = pick_addr("h", &[sa("8.8.8.8:443"), sa("10.0.0.1:443")]).unwrap_err();
         assert!(err.to_string().contains("non-public"), "{err}");
@@ -633,7 +671,10 @@ mod tests {
             _limits: &FetchLimits,
         ) -> anyhow::Result<RawResponse> {
             self.calls.lock().unwrap().push((url.to_string(), addr));
-            self.responses.get(url.as_str()).cloned().context("no fake response")
+            self.responses
+                .get(url.as_str())
+                .cloned()
+                .context("no fake response")
         }
     }
 
@@ -688,7 +729,10 @@ mod tests {
         let (f, t) = fetcher(
             &["zenn.dev"],
             &[("zenn.dev", &["34.117.59.81:443"])],
-            vec![("https://zenn.dev/api/articles", ok("application/json; charset=utf-8", r#"{"articles": [ 1 ]}"#))],
+            vec![(
+                "https://zenn.dev/api/articles",
+                ok("application/json; charset=utf-8", r#"{"articles": [ 1 ]}"#),
+            )],
         );
         let content = f.fetch("https://zenn.dev/api/articles").await.unwrap();
         assert_eq!(content.kind, ContentKind::Json);
@@ -696,7 +740,10 @@ mod tests {
         assert!(!content.truncated);
         assert_eq!(
             *t.calls.lock().unwrap(),
-            vec![("https://zenn.dev/api/articles".to_string(), sa("34.117.59.81:443"))]
+            vec![(
+                "https://zenn.dev/api/articles".to_string(),
+                sa("34.117.59.81:443")
+            )]
         );
     }
 
@@ -766,7 +813,10 @@ mod tests {
         );
         let err = format!("{:#}", f.fetch("https://zenn.dev/loop").await.unwrap_err());
         assert!(err.contains("too many redirects"), "{err}");
-        assert_eq!(t.calls.lock().unwrap().len(), FetchLimits::default().max_redirects + 1);
+        assert_eq!(
+            t.calls.lock().unwrap().len(),
+            FetchLimits::default().max_redirects + 1
+        );
     }
 
     #[tokio::test]
@@ -775,12 +825,24 @@ mod tests {
             &["zenn.dev"],
             &[("zenn.dev", &["34.117.59.81:443"])],
             vec![
-                ("https://zenn.dev/404", RawResponse { status: 404, ..Default::default() }),
+                (
+                    "https://zenn.dev/404",
+                    RawResponse {
+                        status: 404,
+                        ..Default::default()
+                    },
+                ),
                 ("https://zenn.dev/img", ok("image/png", "\u{89}PNG")),
             ],
         );
-        assert!(format!("{:#}", f.fetch("https://zenn.dev/404").await.unwrap_err()).contains("HTTP 404"));
-        assert!(format!("{:#}", f.fetch("https://zenn.dev/img").await.unwrap_err()).contains("unsupported content type"));
+        assert!(
+            format!("{:#}", f.fetch("https://zenn.dev/404").await.unwrap_err())
+                .contains("HTTP 404")
+        );
+        assert!(
+            format!("{:#}", f.fetch("https://zenn.dev/img").await.unwrap_err())
+                .contains("unsupported content type")
+        );
     }
 
     #[tokio::test]
@@ -796,7 +858,11 @@ mod tests {
         let content = f.fetch("https://zenn.dev/p").await.unwrap();
         assert_eq!(content.kind, ContentKind::Html);
         assert!(content.text.contains("見出し"), "{}", content.text);
-        assert!(content.text.contains("段落のリンクです。"), "{}", content.text);
+        assert!(
+            content.text.contains("段落のリンクです。"),
+            "{}",
+            content.text
+        );
         assert!(!content.text.contains("alert"), "{}", content.text);
         assert!(!content.text.contains('<'), "{}", content.text);
         assert!(content.truncated);
@@ -805,7 +871,8 @@ mod tests {
 
     #[test]
     fn json_html_fields_are_reduced_to_text() {
-        let body = r#"{"article":{"title":"T","body_html":"<h2>章</h2><p>本文</p><script>x()</script>"}}"#;
+        let body =
+            r#"{"article":{"title":"T","body_html":"<h2>章</h2><p>本文</p><script>x()</script>"}}"#;
         let v: Value = serde_json::from_str(&json_to_text(body)).unwrap();
         assert_eq!(v["article"]["title"], "T");
         let text = v["article"]["body_html"].as_str().unwrap();
@@ -821,7 +888,11 @@ mod tests {
     impl ChunkSource for Chunks {
         async fn next_chunk(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
             self.1 += 1;
-            Ok(if self.0.is_empty() { None } else { Some(self.0.remove(0)) })
+            Ok(if self.0.is_empty() {
+                None
+            } else {
+                Some(self.0.remove(0))
+            })
         }
     }
 
@@ -859,7 +930,11 @@ mod tests {
             .await
             .unwrap();
         assert!(!article.text.contains("<p>"), "body_html はテキストになる");
-        println!("{} chars, truncated: {}", article.text.chars().count(), article.truncated);
+        println!(
+            "{} chars, truncated: {}",
+            article.text.chars().count(),
+            article.truncated
+        );
     }
 
     #[test]

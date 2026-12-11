@@ -29,9 +29,7 @@ pub fn init_tracing(service_name: &str, otlp_collector_endpoint: String) -> anyh
         )]))
         .build();
     let otel_layer = OpenTelemetryLayer::new(tracer_provider.tracer(service_name.to_string()));
-    let subscriber = subscriber
-        .with(otel_layer)
-        .with(env_filter(service_name)?);
+    let subscriber = subscriber.with(otel_layer).with(env_filter(service_name)?);
 
     let fmt_layer = tracing_subscriber::fmt::layer().pretty();
     let subscriber = subscriber.with(fmt_layer);
@@ -42,6 +40,9 @@ pub fn init_tracing(service_name: &str, otlp_collector_endpoint: String) -> anyh
 fn env_filter(service_name: &str) -> anyhow::Result<EnvFilter> {
     match std::env::var(EnvFilter::DEFAULT_ENV) {
         Ok(directives) if !directives.trim().is_empty() => Ok(EnvFilter::try_new(directives)?),
-        _ => Ok(EnvFilter::from_str(&format!("info,{}=trace", service_name))?),
+        _ => Ok(EnvFilter::from_str(&format!(
+            "info,{}=trace",
+            service_name
+        ))?),
     }
 }
