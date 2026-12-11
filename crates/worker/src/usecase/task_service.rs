@@ -28,6 +28,8 @@ pub(crate) const QUEUE_NAME: &str = "botcast-worker-default";
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type")]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+// バリアント名がキューのペイロードの `type` (`generateAudio` など) になるので、接頭辞の Generate を外さない
+#[allow(clippy::enum_variant_names)]
 pub(crate) enum Args {
     GenerateAudio {
         episode_id: String,

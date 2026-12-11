@@ -814,16 +814,17 @@ mod tests {
             .with_local_tools(vec![Arc::new(EchoTool)]);
         let out = agent.run("sys", "prompt", None).await.unwrap();
         assert_eq!(out, "hi");
-        let seen = seen.lock().unwrap();
-        assert_eq!(seen.len(), 2);
-        let names: Vec<&str> = seen[0]["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["name"].as_str().unwrap())
-            .collect();
-        assert_eq!(names, vec!["echo"], "MCP のツールは無い");
-        drop(seen);
+        {
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 2);
+            let names: Vec<&str> = seen[0]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["name"].as_str().unwrap())
+                .collect();
+            assert_eq!(names, vec!["echo"], "MCP のツールは無い");
+        }
         agent.close().await.unwrap();
     }
 }
