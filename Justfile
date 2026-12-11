@@ -27,7 +27,8 @@ check-worker:
 # botcast-cms の spec から生成したクライアント (cms/crates/client) を crates/cms-client に取り込み直す。
 # botcast-cms は private なので git 依存にせず、生成物をコピーして持つ。取り込んだ commit は SOURCE_REV に残す
 sync-cms-client cms="../botcast-cms":
-    rsync -a --delete {{cms}}/cms/crates/client/ crates/cms-client/
+    # rustfmt.toml (生成物を整形しない) は botcast の手管理なので、--delete で消さない
+    rsync -a --delete --exclude rustfmt.toml {{cms}}/cms/crates/client/ crates/cms-client/
     git -C {{cms}} rev-parse HEAD > crates/cms-client/SOURCE_REV
 
 

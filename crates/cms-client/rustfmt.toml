@@ -1,0 +1,2 @@
+# openapi-generator の生成物 (just sync-cms-client で botcast-cms から取り込む) は整形しない
+disable_all_formatting = true

@@ -90,23 +90,35 @@ mod tests {
     #[tokio::test]
     async fn returns_content_or_error_and_limits_calls() {
         let fetcher = Arc::new(FakeFetcher {
-            pages: HashMap::from([("https://zenn.dev/api/a".to_string(), "{\"a\":1}".to_string())]),
+            pages: HashMap::from([(
+                "https://zenn.dev/api/a".to_string(),
+                "{\"a\":1}".to_string(),
+            )]),
             ..Default::default()
         });
         let tool = FetchUrlTool::new(fetcher.clone());
-        let ok = tool.call(&json!({ "url": "https://zenn.dev/api/a" })).await.unwrap();
+        let ok = tool
+            .call(&json!({ "url": "https://zenn.dev/api/a" }))
+            .await
+            .unwrap();
         let v: Value = serde_json::from_str(&ok).unwrap();
         assert_eq!(v["content"], "{\"a\":1}");
         assert_eq!(v["url"], "https://zenn.dev/api/a");
 
-        let err = tool.call(&json!({ "url": "https://evil.example/" })).await.unwrap_err();
+        let err = tool
+            .call(&json!({ "url": "https://evil.example/" }))
+            .await
+            .unwrap_err();
         assert!(err.contains("allowed hosts"), "{err}");
         assert!(tool.call(&json!({})).await.is_err());
 
         for _ in 0..MAX_FETCHES_PER_JOB {
             let _ = tool.call(&json!({ "url": "https://zenn.dev/api/a" })).await;
         }
-        let err = tool.call(&json!({ "url": "https://zenn.dev/api/a" })).await.unwrap_err();
+        let err = tool
+            .call(&json!({ "url": "https://zenn.dev/api/a" }))
+            .await
+            .unwrap_err();
         assert!(err.contains("at most"), "{err}");
     }
 

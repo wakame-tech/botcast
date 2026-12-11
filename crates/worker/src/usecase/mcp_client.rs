@@ -46,7 +46,10 @@ mod tests {
             Some("http://otel-collector:4317".to_string())
         );
         // 明示されていれば子プロセスがそのまま引き継ぐので上書きしない
-        assert_eq!(mcp_otlp_endpoint(Some("http://x:4317".to_string()), worker), None);
+        assert_eq!(
+            mcp_otlp_endpoint(Some("http://x:4317".to_string()), worker),
+            None
+        );
         assert_eq!(mcp_otlp_endpoint(None, None), None);
         assert_eq!(mcp_otlp_endpoint(None, Some(String::new())), None);
     }
@@ -58,7 +61,9 @@ mod tests {
     async fn make_client() -> McpClient {
         let path = mcp_server_path();
         let args: Vec<&str> = path.split_whitespace().collect();
-        cms_mcp_client("node", &args).await.expect("failed to create client")
+        cms_mcp_client("node", &args)
+            .await
+            .expect("failed to create client")
     }
 
     async fn resolve_collection_id(client: &McpClient, name: &str) -> String {
@@ -66,7 +71,10 @@ mod tests {
             .call_tool("CollectionApi_list", serde_json::json!({}))
             .await
             .expect("failed to list collections");
-        let start = raw.find('[').or_else(|| raw.find('{')).expect("no JSON in response");
+        let start = raw
+            .find('[')
+            .or_else(|| raw.find('{'))
+            .expect("no JSON in response");
         let json: serde_json::Value = serde_json::from_str(&raw[start..]).expect("invalid JSON");
         json.as_array()
             .unwrap()
@@ -89,7 +97,9 @@ mod tests {
     async fn mcp_client_lists_tools() {
         let path = mcp_server_path();
         let args: Vec<&str> = path.split_whitespace().collect();
-        let client = cms_mcp_client("node", &args).await.expect("failed to create client");
+        let client = cms_mcp_client("node", &args)
+            .await
+            .expect("failed to create client");
         let tools = client.tools();
         assert!(!tools.is_empty(), "expected at least one tool");
         let tool_names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
@@ -121,7 +131,6 @@ mod tests {
         client.close().await.unwrap();
     }
 
-
     #[tokio::test]
     #[ignore = "requires botcast-cms MCP server to be built"]
     async fn mcp_client_creates_episode() {
@@ -139,7 +148,11 @@ mod tests {
             )
             .await
             .expect("failed to create podcast");
-        assert!(podcast_result.contains("201"), "podcast creation failed: {}", podcast_result);
+        assert!(
+            podcast_result.contains("201"),
+            "podcast creation failed: {}",
+            podcast_result
+        );
         let podcast_record_id = parse_created_id(&podcast_result);
         eprintln!("created podcast id: {}", podcast_record_id);
 
@@ -170,17 +183,25 @@ mod tests {
     async fn mcp_client_calls_record_list() {
         let path = mcp_server_path();
         let args: Vec<&str> = path.split_whitespace().collect();
-        let client = cms_mcp_client("node", &args).await.expect("failed to create client");
+        let client = cms_mcp_client("node", &args)
+            .await
+            .expect("failed to create client");
         let tool_names: Vec<&str> = client.tools().iter().map(|t| t.name.as_ref()).collect();
         eprintln!("available tools: {:?}", tool_names);
         let result = client
-            .call_tool("RecordApi_list", serde_json::json!({ "collectionId": "episodes" }))
+            .call_tool(
+                "RecordApi_list",
+                serde_json::json!({ "collectionId": "episodes" }),
+            )
             .await
             .expect("failed to call tool");
         assert!(!result.is_empty(), "expected non-empty result");
         eprintln!("result: {}", result);
-        assert!(result.contains("Status:"), "expected API response in: {}", result);
+        assert!(
+            result.contains("Status:"),
+            "expected API response in: {}",
+            result
+        );
         client.close().await.unwrap();
     }
 }
-

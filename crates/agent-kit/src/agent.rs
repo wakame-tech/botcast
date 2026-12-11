@@ -1,9 +1,9 @@
 use crate::trace_context::record_error;
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
-use tracing::{Instrument, field::Empty};
+use tracing::{field::Empty, Instrument};
 
 use crate::api_key::ApiKey;
 use crate::mcp_client::McpClient;
@@ -123,8 +123,10 @@ impl Usage {
         }
         self.input_tokens += other.input_tokens;
         self.output_tokens += other.output_tokens;
-        self.cache_creation_input_tokens =
-            add_opt(self.cache_creation_input_tokens, other.cache_creation_input_tokens);
+        self.cache_creation_input_tokens = add_opt(
+            self.cache_creation_input_tokens,
+            other.cache_creation_input_tokens,
+        );
         self.cache_read_input_tokens =
             add_opt(self.cache_read_input_tokens, other.cache_read_input_tokens);
     }
@@ -428,9 +430,9 @@ impl AgentService {
             "end_turn" | "stop_sequence" => return Ok(TurnOutcome::Done(final_text(&blocks))),
             "tool_use" => {}
             // 出力が途中で切れている（structured outputs でもスキーマを満たさない）
-            "max_tokens" => anyhow::bail!(
-                "LLM response was truncated at max_tokens ({MAX_TOKENS})"
-            ),
+            "max_tokens" => {
+                anyhow::bail!("LLM response was truncated at max_tokens ({MAX_TOKENS})")
+            }
             "refusal" => anyhow::bail!(
                 "LLM refused to respond (category: {})",
                 resp.stop_details
@@ -587,14 +589,33 @@ mod tests {
     fn passes_only_read_only_cms_tools() {
         // botcast-cms の MCP サーバーが出すツール
         let all = [
-            "BatchApi_execute", "CanvasApi_createEdge", "CanvasApi_deleteEdge", "CanvasApi_listEdges",
-            "CanvasApi_query", "CollectionApi_create", "CollectionApi_delete", "CollectionApi_list",
-            "CollectionApi_read", "CollectionApi_update", "RecordApi_copyRecord", "RecordApi_create",
-            "RecordApi_delete", "RecordApi_deleteImage", "RecordApi_eval", "RecordApi_generate",
-            "RecordApi_generateData", "RecordApi_getImage", "RecordApi_list",
-            "RecordApi_listWithRelations", "RecordApi_mergeRecords", "RecordApi_read",
-            "RecordApi_referencedBy", "RecordApi_splitRecord", "RecordApi_update",
-            "RecordApi_uploadImage", "ScriptApi_execute",
+            "BatchApi_execute",
+            "CanvasApi_createEdge",
+            "CanvasApi_deleteEdge",
+            "CanvasApi_listEdges",
+            "CanvasApi_query",
+            "CollectionApi_create",
+            "CollectionApi_delete",
+            "CollectionApi_list",
+            "CollectionApi_read",
+            "CollectionApi_update",
+            "RecordApi_copyRecord",
+            "RecordApi_create",
+            "RecordApi_delete",
+            "RecordApi_deleteImage",
+            "RecordApi_eval",
+            "RecordApi_generate",
+            "RecordApi_generateData",
+            "RecordApi_getImage",
+            "RecordApi_list",
+            "RecordApi_listWithRelations",
+            "RecordApi_mergeRecords",
+            "RecordApi_read",
+            "RecordApi_referencedBy",
+            "RecordApi_splitRecord",
+            "RecordApi_update",
+            "RecordApi_uploadImage",
+            "ScriptApi_execute",
         ];
         let tools: Vec<Tool> = all.iter().map(|n| tool(n)).collect();
         let passed: Vec<String> = tools_for_anthropic(&tools, READ_ONLY_CMS_TOOLS)
@@ -604,11 +625,20 @@ mod tests {
         assert_eq!(
             passed,
             vec![
-                "CollectionApi_list", "CollectionApi_read", "RecordApi_list",
-                "RecordApi_listWithRelations", "RecordApi_read", "RecordApi_referencedBy",
+                "CollectionApi_list",
+                "CollectionApi_read",
+                "RecordApi_list",
+                "RecordApi_listWithRelations",
+                "RecordApi_read",
+                "RecordApi_referencedBy",
             ]
         );
-        for write in ["RecordApi_update", "RecordApi_create", "RecordApi_delete", "BatchApi_execute"] {
+        for write in [
+            "RecordApi_update",
+            "RecordApi_create",
+            "RecordApi_delete",
+            "BatchApi_execute",
+        ] {
             assert!(!passed.iter().any(|n| n == write), "{write}");
         }
     }
@@ -616,7 +646,10 @@ mod tests {
     #[test]
     fn request_body_sets_output_format_only_when_given() {
         let tools = tools_for_anthropic(&[tool("RecordApi_read")], READ_ONLY_CMS_TOOLS);
-        let messages = vec![Message { role: "user".to_string(), content: json!("p") }];
+        let messages = vec![Message {
+            role: "user".to_string(),
+            content: json!("p"),
+        }];
         let schema = json!({ "type": "object", "additionalProperties": false });
         let body = request_body("claude-haiku-5-5", "sys", &tools, &messages, Some(&schema));
         assert_eq!(
@@ -651,7 +684,8 @@ mod tests {
             "input_tokens": 10, "output_tokens": 3, "cache_read_input_tokens": 5
         }))
         .unwrap();
-        let b: Usage = serde_json::from_value(json!({ "input_tokens": 7, "output_tokens": 2 })).unwrap();
+        let b: Usage =
+            serde_json::from_value(json!({ "input_tokens": 7, "output_tokens": 2 })).unwrap();
         total.add(&a);
         total.add(&b);
         assert_eq!(
@@ -693,7 +727,10 @@ mod tests {
             json!({ "type": "object", "properties": { "s": { "type": "string" } } })
         }
         async fn call(&self, input: &Value) -> Result<String, String> {
-            input["s"].as_str().map(str::to_string).ok_or_else(|| "no s".to_string())
+            input["s"]
+                .as_str()
+                .map(str::to_string)
+                .ok_or_else(|| "no s".to_string())
         }
     }
 
@@ -703,7 +740,10 @@ mod tests {
         let defs = local_tools_for_anthropic(&tools);
         assert_eq!(defs[0].name, "echo");
         assert_eq!(defs[0].input_schema["type"], "object");
-        let messages = vec![Message { role: "user".to_string(), content: json!("p") }];
+        let messages = vec![Message {
+            role: "user".to_string(),
+            content: json!("p"),
+        }];
         let schema = json!({ "type": "object", "additionalProperties": false });
         let body = request_body("m", "sys", &defs, &messages, Some(&schema));
         assert_eq!(body["tools"][0]["name"], "echo");
@@ -712,7 +752,10 @@ mod tests {
         assert!(body.get("output_config").is_some());
 
         let ok = call_local_tool(&EchoTool, "toolu_1", &json!({ "s": "hi" })).await;
-        assert_eq!(ok, json!({ "type": "tool_result", "tool_use_id": "toolu_1", "content": "hi" }));
+        assert_eq!(
+            ok,
+            json!({ "type": "tool_result", "tool_use_id": "toolu_1", "content": "hi" })
+        );
         let err = call_local_tool(&EchoTool, "toolu_2", &json!({})).await;
         assert_eq!(err["is_error"], true);
         assert_eq!(err["content"], "no s");

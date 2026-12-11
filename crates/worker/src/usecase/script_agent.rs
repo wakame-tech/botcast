@@ -60,8 +60,10 @@ impl LlmScriptAgent {
         let mcp_client = cms_mcp_client(&mcp_cmd, &mcp_args)
             .await
             .context("Failed to create MCP client")?;
-        Ok(AgentService::new(api_key, model, mcp_client, READ_ONLY_CMS_TOOLS)
-            .with_local_tools(local_tools))
+        Ok(
+            AgentService::new(api_key, model, mcp_client, READ_ONLY_CMS_TOOLS)
+                .with_local_tools(local_tools),
+        )
     }
 }
 

@@ -767,14 +767,25 @@ mod tests {
         let owner = std::env::var("CMS_TEST_OWNER").ok();
         let title = format!("t-{}", uuid::Uuid::new_v4());
         let podcast = cms
-            .create_record_as("podcasts", json!({ "title": title, "icon": "i" }), owner.as_deref())
+            .create_record_as(
+                "podcasts",
+                json!({ "title": title, "icon": "i" }),
+                owner.as_deref(),
+            )
             .await
             .unwrap();
         if let Some(owner) = &owner {
-            assert_eq!(cms.get_record("podcasts", &podcast).await.unwrap()["owner_id"], *owner);
+            assert_eq!(
+                cms.get_record("podcasts", &podcast).await.unwrap()["owner_id"],
+                *owner
+            );
         }
         let episode = cms
-            .create_record_as("episodes", json!({ "title": "e", "podcast_id": podcast }), None)
+            .create_record_as(
+                "episodes",
+                json!({ "title": "e", "podcast_id": podcast }),
+                None,
+            )
             .await
             .unwrap();
 
@@ -807,8 +818,13 @@ mod tests {
         );
         let mut data = cms.get_record_data("episodes", &episode).await.unwrap();
         data["srt_url"] = json!(url);
-        cms.update_record_data("episodes", &episode, data).await.unwrap();
-        assert_eq!(cms.get_record_data("episodes", &episode).await.unwrap()["srt_url"], url);
+        cms.update_record_data("episodes", &episode, data)
+            .await
+            .unwrap();
+        assert_eq!(
+            cms.get_record_data("episodes", &episode).await.unwrap()["srt_url"],
+            url
+        );
 
         let err = cms.get_record("episodes", "missing").await.unwrap_err();
         assert!(err.to_string().contains("404"), "{err}");
