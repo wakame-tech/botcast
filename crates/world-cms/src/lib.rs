@@ -183,9 +183,9 @@ fn op(kind: models::batch_operation::Op, collection_id: &str) -> models::BatchOp
     models::BatchOperation::new(kind, collection_id.to_string())
 }
 
-#[async_trait]
-impl WorldStore for CmsWorldStore {
-    async fn create(&self, title: &str) -> anyhow::Result<String> {
+impl CmsWorldStore {
+    /// 題名から世界を作り、CMS が決めた ID を返す
+    pub async fn create_world(&self, title: &str) -> anyhow::Result<String> {
         let record = traced(
             "POST",
             "/t/{tenantId}/records/{collectionId}",
@@ -204,6 +204,14 @@ impl WorldStore for CmsWorldStore {
         .await
         .map_err(cms_error)?;
         Ok(record.id)
+    }
+}
+
+#[async_trait]
+impl WorldStore for CmsWorldStore {
+    /// CMS はレコードの ID をサーバーが決めるので、呼ぶ側の ID では作れない
+    async fn create(&self, world: &str) -> anyhow::Result<()> {
+        anyhow::bail!("CMS assigns world ids; use CmsWorldStore::create_world instead of create({world})")
     }
 
     async fn load(&self, world: &str) -> anyhow::Result<WorldSnapshot> {
@@ -337,7 +345,7 @@ mod tests {
     async fn round_trip_against_cms() {
         let owner = std::env::var("CMS_TEST_OWNER").ok();
         let store = CmsWorldStore::new(Arc::new(CmsConn::from_env()), owner);
-        let id = store.create("結合テスト").await.unwrap();
+        let id = store.create_world("結合テスト").await.unwrap();
         let s = store.load(&id).await.unwrap();
         let put = |p: &str, b: &str| Change::Put {
             path: FilePath::new(p).unwrap(),

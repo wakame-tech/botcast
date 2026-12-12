@@ -80,7 +80,7 @@ async fn main() -> anyhow::Result<()> {
                 dir.display()
             );
             let cms = CmsWorldStore::new(conn, Some(owner));
-            let id = cms.create(&title).await?;
+            let id = cms.create_world(&title).await?;
             let rev = copy_world(&fs, &name, &cms, &id).await?;
             let n = cms.load(&id).await?.files.len();
             println!("imported {n} files into world {id} (revision {})", rev.0);

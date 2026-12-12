@@ -93,11 +93,11 @@ pub async fn write_snapshot(dir: &Path, files: &[WorldFile]) -> anyhow::Result<(
 
 #[async_trait]
 impl WorldStore for FsWorldStore {
-    async fn create(&self, title: &str) -> anyhow::Result<String> {
-        let dir = self.dir(title)?;
-        anyhow::ensure!(!dir.exists(), "world {title} already exists");
+    async fn create(&self, world: &str) -> anyhow::Result<()> {
+        let dir = self.dir(world)?;
+        anyhow::ensure!(!dir.exists(), "world {world} already exists");
         tokio::fs::create_dir_all(dir.join("chapters")).await?;
-        Ok(title.to_string())
+        Ok(())
     }
 
     async fn load(&self, world: &str) -> anyhow::Result<WorldSnapshot> {
@@ -181,12 +181,12 @@ mod tests {
     async fn save_writes_deletes_and_detects_outside_edits() {
         let tmp = tempfile::tempdir().unwrap();
         let store = FsWorldStore::new(tmp.path());
-        let id = store.create("my-world").await.unwrap();
-        assert_eq!(id, "my-world");
-        let base = store.load(&id).await.unwrap().revision;
+        let id = "my-world";
+        store.create(id).await.unwrap();
+        let base = store.load(id).await.unwrap().revision;
         let rev = store
             .save(
-                &id,
+                id,
                 &base,
                 vec![put("chapters/a.pug", "A"), put("text/t.md", "T")],
             )
@@ -194,7 +194,7 @@ mod tests {
             .unwrap();
         let rev = store
             .save(
-                &id,
+                id,
                 &rev,
                 vec![Change::Delete {
                     path: FilePath::new("text/t.md").unwrap(),
@@ -203,12 +203,12 @@ mod tests {
             .await
             .unwrap();
         assert!(!tmp.path().join("my-world/text/t.md").exists());
-        assert_eq!(store.load(&id).await.unwrap().revision, rev);
+        assert_eq!(store.load(id).await.unwrap().revision, rev);
 
         // 外で書き換えられたら衝突
         std::fs::write(tmp.path().join("my-world/chapters/a.pug"), "edited").unwrap();
         let err = store
-            .save(&id, &rev, vec![put("chapters/b.pug", "B")])
+            .save(id, &rev, vec![put("chapters/b.pug", "B")])
             .await
             .unwrap_err();
         assert!(matches!(err, SaveError::Conflict { .. }));

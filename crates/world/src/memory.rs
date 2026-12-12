@@ -13,17 +13,17 @@ pub struct MemoryWorldStore {
 
 #[async_trait]
 impl WorldStore for MemoryWorldStore {
-    async fn create(&self, title: &str) -> anyhow::Result<String> {
+    async fn create(&self, world: &str) -> anyhow::Result<()> {
         let mut worlds = self.worlds.lock().await;
-        let id = format!("w{}-{title}", worlds.len() + 1);
+        anyhow::ensure!(!worlds.contains_key(world), "world {world} already exists");
         worlds.insert(
-            id.clone(),
+            world.to_string(),
             WorldSnapshot {
                 revision: Revision("0".to_string()),
                 files: vec![],
             },
         );
-        Ok(id)
+        Ok(())
     }
 
     async fn load(&self, world: &str) -> anyhow::Result<WorldSnapshot> {

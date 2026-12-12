@@ -47,8 +47,8 @@ pub enum SaveError {
 /// 世界の置き場所
 #[async_trait]
 pub trait WorldStore: Send + Sync {
-    /// 空の世界を作り、その ID を返す
-    async fn create(&self, title: &str) -> anyhow::Result<String>;
+    /// `world` の ID で空の世界を作る（ID は呼ぶ側が決める。既にあればエラー）
+    async fn create(&self, world: &str) -> anyhow::Result<()>;
     /// 世界の今の版を読む
     async fn load(&self, world: &str) -> anyhow::Result<WorldSnapshot>;
     /// `base` の版のままなら `changes` をまとめて書き、新しい版を返す（全部書くか、何も書かないか）
@@ -172,14 +172,15 @@ mod tests {
     #[tokio::test]
     async fn save_rejects_stale_revision() {
         let store = MemoryWorldStore::default();
-        let id = store.create("t").await.unwrap();
-        let base = store.load(&id).await.unwrap().revision;
+        let id = "t";
+        store.create(id).await.unwrap();
+        let base = store.load(id).await.unwrap().revision;
         store
-            .save(&id, &base, vec![put("chapters/a.pug", "1")])
+            .save(id, &base, vec![put("chapters/a.pug", "1")])
             .await
             .unwrap();
         let err = store
-            .save(&id, &base, vec![put("chapters/a.pug", "2")])
+            .save(id, &base, vec![put("chapters/a.pug", "2")])
             .await
             .unwrap_err();
         assert!(matches!(err, SaveError::Conflict { .. }));
@@ -189,26 +190,28 @@ mod tests {
     async fn copy_world_makes_target_equal_to_source() {
         let from = MemoryWorldStore::default();
         let to = MemoryWorldStore::default();
-        let a = from.create("a").await.unwrap();
-        let rev = from.load(&a).await.unwrap().revision;
+        let a = "a";
+        from.create(a).await.unwrap();
+        let rev = from.load(a).await.unwrap().revision;
         from.save(
-            &a,
+            a,
             &rev,
             vec![put("chapters/a.pug", "A"), put("text/t.md", "T")],
         )
         .await
         .unwrap();
-        let b = to.create("b").await.unwrap();
-        let rev = to.load(&b).await.unwrap().revision;
-        to.save(&b, &rev, vec![put("chapters/old.pug", "old")])
+        let b = "b";
+        to.create(b).await.unwrap();
+        let rev = to.load(b).await.unwrap().revision;
+        to.save(b, &rev, vec![put("chapters/old.pug", "old")])
             .await
             .unwrap();
 
-        copy_world(&from, &a, &to, &b).await.unwrap();
+        copy_world(&from, a, &to, b).await.unwrap();
 
         assert_eq!(
-            to.load(&b).await.unwrap().files,
-            from.load(&a).await.unwrap().files
+            to.load(b).await.unwrap().files,
+            from.load(a).await.unwrap().files
         );
     }
 }
