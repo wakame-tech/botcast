@@ -141,6 +141,38 @@ impl CmsClient {
         Ok(serde_json::to_value(record)?)
     }
 
+    /// サービスとしてレコード全体を取得する。無い（404）なら `None`
+    pub(crate) async fn get_record_as_service(
+        &self,
+        collection: &str,
+        record_id: &str,
+    ) -> anyhow::Result<Option<serde_json::Value>> {
+        let result = traced_cms_call_raw(
+            "GET",
+            "/t/{tenantId}/records/{collectionId}/{recordId}",
+            record_api::record_api_read(
+                &self.config,
+                record_api::RecordApiReadParams {
+                    tenant_id: self.tenant.clone(),
+                    collection_id: self.collection_id(collection).await?,
+                    record_id: record_id.to_string(),
+                    x_on_behalf_of: None,
+                    eval: None,
+                    input: None,
+                    vars: None,
+                },
+            ),
+        )
+        .await;
+        match result {
+            Ok(record) => Ok(Some(serde_json::to_value(record)?)),
+            Err(CmsError::ResponseError(res)) if res.status == reqwest::StatusCode::NOT_FOUND => {
+                Ok(None)
+            }
+            Err(e) => Err(cms_error(e)),
+        }
+    }
+
     /// `owner` として（`X-On-Behalf-Of`）レコード全体を取得する。無い・読めない（404 / 403）なら `None`
     pub(crate) async fn get_record_as(
         &self,
@@ -394,6 +426,42 @@ impl CmsClient {
         )
         .await?;
         Ok(())
+    }
+
+    /// 読んだときの `version` のままなら `data` を置き換え（`If-Match`）、新しい `version` を返す。
+    /// 間に別の書き込みが入っていた（412）なら `None`
+    pub(crate) async fn update_record_data_if(
+        &self,
+        collection: &str,
+        record_id: &str,
+        data: serde_json::Value,
+        version: i64,
+    ) -> anyhow::Result<Option<i64>> {
+        let result = traced_cms_call_raw(
+            "PUT",
+            "/t/{tenantId}/records/{collectionId}/{recordId}",
+            record_api::record_api_update(
+                &self.config,
+                record_api::RecordApiUpdateParams {
+                    tenant_id: self.tenant.clone(),
+                    collection_id: self.collection_id(collection).await?,
+                    record_id: record_id.to_string(),
+                    create_or_update_record: models::CreateOrUpdateRecord::new(data),
+                    x_on_behalf_of: None,
+                    if_match: Some(version.to_string()),
+                },
+            ),
+        )
+        .await;
+        match result {
+            Ok(record) => Ok(Some(record.version)),
+            Err(CmsError::ResponseError(res))
+                if res.status == reqwest::StatusCode::PRECONDITION_FAILED =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(cms_error(e)),
+        }
     }
 
     /// レコードのフィールドに保存したファイル（`/records/{c}/{r}/images/{field}`）の中身を取得する。

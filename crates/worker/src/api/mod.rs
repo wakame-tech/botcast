@@ -28,7 +28,7 @@ pub async fn start_api(provider: Arc<Provider>) -> anyhow::Result<()> {
         ref_audios: RefAudioCache::default(),
     });
     // 認証は Authorization ヘッダー（Cookie 不使用）なので、任意のオリジンからの呼び出しを許可する
-    let router = routers(provider).with_state(state).layer(
+    let router = routers().with_state(state).layer(
         ServiceBuilder::new()
             // HTTP の span を INFO にして、ジョブのトレースの根にする（既定の DEBUG は EnvFilter で落ちる）
             .layer(

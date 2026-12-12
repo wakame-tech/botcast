@@ -44,12 +44,14 @@ cd web && npm run check
 - VITE_CMS_URL: botcast-cms URL（web）
 - VITE_CMS_TENANT: botcast-cms のテナント ID（web。既定 `botcast`）。CMS は全エンドポイントが `/t/{tenantId}/...` 配下にある
 - VITE_FIREBASE_API_KEY / VITE_FIREBASE_AUTH_DOMAIN / VITE_FIREBASE_PROJECT_ID: Firebase の Web config（web。未設定時は `botcast-cms` プロジェクトの値）
-- VITE_WORKER_URL: worker URL（web。未設定時 `http://localhost:9001`。セルフホストでは nginx が中継する `/api`）。web は `POST /jobs` に botcast-cms のトークンを `Authorization: Bearer` で付け、worker が CMS の `GET /t/{tenantId}/collections` で検証する
+- VITE_WORKER_URL: worker URL（web。未設定時 `http://localhost:9001`。セルフホストでは nginx が中継する `/api`）。web は `POST /jobs`・`GET /jobs` に botcast-cms のトークンを `Authorization: Bearer` で付け、worker が CMS の `GET /t/{tenantId}/users/me` で呼び出し元を調べる
 - CMS_URL: botcast-cms URL（worker）
 - CMS_TENANT: botcast-cms のテナント ID（worker。既定 `botcast`）
 - API_KEY: botcast-cms でテナント `botcast` の役割 `service` の機械用のユーザーに発行したキー（`api api-key issue --tenant botcast --name worker --user botcast-worker --roles service`）。worker → CMS の `X-Api-Key` 認証に使い、MCP サーバーの子プロセスにもそのまま渡る
 - MCP_SERVER_ARGS: botcast-cms MCP サーバーの起動引数（例: `../botcast-cms/mcp/build/index.js`）
-- KAFRU_DB_HOST / KAFRU_DB_PORT / KAFRU_DB_USERNAME / KAFRU_DB_PASSWORD / KAFRU_DB_NAMESPACE / KAFRU_DB_NAME: ジョブキュー (kafru) の SurrealDB。ローカルは `just up` で 4030 番に起動
+- KAFRU_DB_HOST / KAFRU_DB_PORT / KAFRU_DB_USERNAME / KAFRU_DB_PASSWORD / KAFRU_DB_NAMESPACE / KAFRU_DB_NAME: 定期実行の cron（kafru）の SurrealDB。ローカルは `just up` で 4030 番に起動
+- WORKER_ID: CMS の `jobs` を取るときに書く worker の名前（既定 `botcast-worker`。起動時に自分の `running` のジョブを `failed` にするのに使う）
+- WORKER_CONCURRENCY: 同時に実行するジョブの数（既定 2）
 - VOICEVOX_ENDPOINT: VoiceVox エンジン URL（互換。`TTS_ENGINES` が無いときに `voicevox` だけのエンジンとして扱う。例: `docker run -p 50021:50021 voicevox/voicevox_engine:cpu-latest`）
 - TTS_ENGINES: 使う TTS エンジンの名前（カンマ区切り。例: `voicevox,irodori`）。無ければ `VOICEVOX_ENDPOINT` を読む。どちらも無ければ音声生成のジョブが失敗する
 - TTS_DEFAULT_ENGINE: 旧形式の台本の `speaker`（数字だけ = VOICEVOX のスタイル ID）に使うエンジン（既定: `TTS_ENGINES` の先頭）
@@ -59,10 +61,20 @@ cd web && npm run check
 - TTS_CACHE_DIR: 合成結果のキャッシュの置き場（任意。既定はジョブのワークディレクトリ）。その下の `<CMS_TENANT>/` にテナントごとに置く
 - OTLP_COLLECTOR_ENDPOINT: OpenTelemetry collector（ローカルは `just up` で起動する collector の `http://localhost:4317`）。botcast-cms の MCP サーバー（子プロセス）には `OTEL_EXPORTER_OTLP_ENDPOINT` として同じ値を渡す（worker の環境に `OTEL_EXPORTER_OTLP_ENDPOINT` があればそちらを引き継ぐ）
 
+## ジョブ
+
+- ジョブは CMS の `jobs`（`args`（worker の `Args`。`type` が `generateAudio` / `generateScript` / `generateEpisode`）・`status`（`queued` / `running` / `succeeded` / `failed`）・`error`・`traceparent`・`trace_id`・`usage`・`worker_id`・`started_at`・`finished_at`。`read: owner` / `write: owner`）。スキーマは `collections.rs`
+- 積む: web の `POST /jobs`（呼び出し元のジョブとして CMS に作る）、または CMS の API・MCP で `status: queued` のレコードを作る。定期実行は kafru の cron が発火したら、番組の持ち主のジョブを `X-On-Behalf-Of` で作る（`jobs/execute_task_job.rs`）。worker に MCP サーバーは無い
+- 実行: worker の `JobRunner`（`usecase/job_queue.rs`）が 3 秒ごとに CMS の `status = queued` を古い順に読み、`If-Match` で `running` にして取る（412 なら別の worker が取った）。同時実行数は `WORKER_CONCURRENCY`（既定 2）
+- 実行の前に、対象（エピソードならその番組・番組）の `owner_id` がジョブの `owner_id` と同じことを確かめる。違う・対象が無い・`args` が解釈できなければ実行せず `failed`（LLM は番組の持ち主の API キーで呼ぶので、他人の番組のジョブを実行しない）。クライアントが書いた `usage` などの結果の項目は取るときに消す
+- 結果: `succeeded` / `failed`・`error`・`usage`（LLM のトークン数の合計。失敗したジョブの分も）・`trace_id`・`finished_at` を書き戻す。`GET /jobs` は呼び出し元のジョブを新しい順に 100 件
+- 起動時、自分（`WORKER_ID`、既定 `botcast-worker`）が `running` のまま残したジョブは `failed` にする（エピソードの生成は冪等でなく、やり直すと持ち主の API キーを二重に使うので、自動では再試行しない）
+- 実物の CMS への結合テスト: `CMS_URL=... CMS_TENANT=botcast API_KEY=... CMS_TEST_OWNER=user:xxxx cargo test -p worker -- --ignored jobs_against_cms`
+
 ## トレース
 
 - worker は OTLP で collector → Jaeger（v2・badger で保存。UI はローカルが http://localhost:16686 ）にトレースを送る。設定は `deploy/selfhost/otel-collector-config.yaml` / `jaeger-config.yaml` をローカルと共用
-- ジョブを積むときに W3C の `traceparent` を kafru のジョブの引数（`traceparent`）に入れ、実行側の `execute_task` の span の親にする（`agent-kit` の `trace_context.rs`）。`POST /jobs` と MCP（`/mcp`）のツールから実行までが 1 本のトレースになる。`traceparent` を持たないジョブ（定期実行・以前のジョブ）は実行時に新しいトレースを始め、その `traceparent` を書き足す。`GET /jobs` の `traceId` で Jaeger の `/trace/{traceId}` を開ける
+- `POST /jobs` は W3C の `traceparent` をジョブのレコードの `traceparent` に入れ、実行側の `execute_task` の span の親にする（`agent-kit` の `trace_context.rs`）。`POST /jobs`・定期実行の発火（`schedule.fire`）から実行までが 1 本のトレースになる。CMS の API・MCP で直接作ったジョブは実行時に新しいトレースを始める。実行したトレースの ID はジョブの `trace_id` に書き、`GET /jobs` の `traceId` で Jaeger の `/trace/{traceId}` を開ける
 - span: エージェントのループ（`agent.run` / `agent.turn`）、LLM の呼び出し（`chat {model}`。モデル・トークン数・停止理由）、MCP のツール（`execute_tool {name}`。ツール名・成否。リクエストの `params._meta.traceparent` にこの span の `traceparent` を入れる）、CMS（`{METHOD} {パスのテンプレート}`）。プロンプト・応答・ツールの引数の本文は span に入れない
 - 失敗したジョブは `execute_task` の span の status を Error にし、エラーメッセージを付ける
 - MCP のクライアントは `agent-kit` の `McpClient`。botcast-cms につなぐのは worker の `cms_mcp_client`（`tenantId` を固定の引数にし、LLM に見せるスキーマから外して毎回上書きで入れる）
@@ -135,4 +147,4 @@ cd web && npm run check
   - どちらもエピソードを作れたら続けて音声を生成する
 - web の番組の編集画面の「定期実行」で作り方・指示・資料の URL を編集し、取得を許可されたホストを表示する
 - web のスクリプト詳細画面で、サンプルの context と入力した引数で試し実行できる
-- 手動実行は worker の MCP ツール `generate_episode(podcast_id)`（web の番組画面の「エピソードを生成」）
+- 手動実行は `generateEpisode` のジョブ（web の番組画面の「エピソードを生成」は `POST /jobs`。MCP のクライアントは CMS の MCP で `jobs` のレコードを作る）

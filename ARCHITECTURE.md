@@ -30,18 +30,18 @@ C4Container
 
   System_Boundary(b, "botcast") {
     Container(web, "web", "React + TanStack Router", "nginx で配信し /api を worker へ中継")
-    Container(worker, "worker", "Rust/Axum", "HTTP API・MCP サーバー・ジョブ実行・定期実行同期")
+    Container(worker, "worker", "Rust/Axum", "CMS の jobs を取って実行・定期実行同期・web 向けの /jobs と試聴")
     Container(mcp, "botcast-cms MCP", "Node.js", "worker の子プロセス")
-    ContainerDb(kafru, "kafru DB", "SurrealDB", "ジョブキュー・スケジュール")
+    ContainerDb(kafru, "kafru DB", "SurrealDB", "定期実行の cron")
   }
 
   Rel(user, web, "使う")
   Rel(web, cms, "CRUD", "JWT")
-  Rel(web, worker, "POST /jobs", "JWT")
-  Rel(worker, cms, "トークン検証・保存・スクリプト実行", "X-Api-Key")
+  Rel(web, worker, "POST /jobs（CMS の jobs に作る）", "JWT")
+  Rel(worker, cms, "jobs を読んで取る・結果を書く・保存・スクリプト実行", "X-Api-Key")
   Rel(worker, mcp, "ツール呼び出し", "stdio")
   Rel(mcp, cms, "CRUD", "X-Api-Key")
-  Rel(worker, kafru, "enqueue / dequeue")
+  Rel(worker, kafru, "スケジュール")
   Rel(worker, claude, "Messages API")
   Rel(worker, tts, "HTTP")
 ```
@@ -51,23 +51,24 @@ C4Container
 ```mermaid
 C4Component
   Container_Boundary(w, "worker") {
-    Component(api, "api", "Axum", "/jobs, /version, /mcp")
-    Component(mcpsrv, "mcp_server", "rmcp", "generate_audio / generate_script / generate_episode / list_jobs / get_job_status")
-    Component(task, "TaskService", "", "ジョブ登録・一覧")
+    Component(api, "api", "Axum", "/jobs（CMS の jobs を作る・読む）, /voices/{id}/previews, /version")
+    Component(runner, "JobRunner", "", "CMS の jobs を If-Match で取り、持ち主を確かめて実行・結果を書き戻す")
+    Component(task, "TaskService", "", "ジョブの実行")
     Component(sync, "ScheduleSync", "", "番組の schedule を 60 秒ごとに kafru へ同期")
-    Component(jobs, "jobs", "", "kafru のジョブ実行")
+    Component(jobs, "jobs", "", "定期実行の発火で番組の持ち主のジョブを CMS に積む")
     Component(gen, "episode_generation / AgentService", "", "お便りエピソード生成・LLM 台本生成")
     Component(audio, "audio_generator", "crate", "TTS エンジン + ffmpeg で mp3 / srt 生成")
   }
   ContainerDb(kafru, "kafru DB", "SurrealDB")
   System_Ext(cms, "botcast-cms")
 
-  Rel(api, task, "")
-  Rel(mcpsrv, task, "")
-  Rel(task, kafru, "enqueue")
+  Rel(api, cms, "jobs を作る・読む（呼び出し元として）")
+  Rel(runner, cms, "jobs を取る・結果を書く")
+  Rel(runner, task, "")
   Rel(sync, kafru, "スケジュール登録")
-  Rel(jobs, kafru, "dequeue")
-  Rel(jobs, gen, "")
+  Rel(jobs, kafru, "発火")
+  Rel(jobs, cms, "jobs を作る（X-On-Behalf-Of）")
+  Rel(task, gen, "")
   Rel(jobs, audio, "")
   Rel(gen, cms, "/t/{tenantId}/scripts 実行・保存")
   Rel(audio, cms, "mp3 / srt 保存")

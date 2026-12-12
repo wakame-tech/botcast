@@ -24,10 +24,18 @@ export interface TokenUsage {
 	cacheReadInputTokens?: number | null;
 }
 
+/** ジョブの状態（CMS の `jobs` の `status`） */
+export type JobStatus = "queued" | "running" | "succeeded" | "failed";
+
 export interface JobInfo {
 	id: string;
+	/** ジョブの種類（`generateAudio` など） */
 	name: string;
-	status: string;
+	status: JobStatus;
+	/** 失敗したときのメッセージ */
+	error?: string;
+	createdAt?: string;
+	finishedAt?: string;
 	traceId?: string;
 	/** LLM を呼んだジョブのトークン数の合計 */
 	usage?: TokenUsage;
@@ -35,7 +43,7 @@ export interface JobInfo {
 
 const workerUrl = (path: string) => `${WORKER_URL.replace(/\/$/, "")}${path}`;
 
-/** ジョブを投入する。認証は botcast-cms のトークンをそのまま渡し、worker 側で CMS に検証させる */
+/** ジョブを投入する（CMS の `jobs` に自分のジョブとして作られる）。認証は botcast-cms のトークンをそのまま渡す */
 export const enqueueJob = async (args: JobArgs): Promise<void> => {
 	const token = getToken();
 	const res = await fetch(workerUrl("/jobs"), {
@@ -106,8 +114,12 @@ export const createVoicePreviews = async (
 	return (await res.json()) as VoicePreviewResponse;
 };
 
+/** 自分のジョブを新しい順に取得する（ログインが要る） */
 export const fetchJobs = async (): Promise<JobInfo[]> => {
-	const res = await fetch(workerUrl("/jobs"));
+	const token = getToken();
+	const res = await fetch(workerUrl("/jobs"), {
+		headers: token ? { Authorization: `Bearer ${token}` } : {},
+	});
 	if (!res.ok) {
 		throw new Error(`ジョブ一覧の取得に失敗しました (${res.status})`);
 	}

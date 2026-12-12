@@ -4,7 +4,6 @@ use super::episode_service::EpisodeService;
 use super::task_service::TaskService;
 use super::voices::Engines;
 use audio_generator::{config::TtsConfig, registry::TtsRegistry};
-use kafru::queue::Queue;
 use std::sync::Arc;
 
 /// ユースケース層のサービスを組み立てるプロバイダー。
@@ -15,7 +14,7 @@ use std::sync::Arc;
 /// graph TD
 ///   worker --> audio_generator
 ///   worker --> cms["botcast-cms (REST / MCP)"]
-///   worker --> kafru["kafru (SurrealDB ジョブキュー)"]
+///   worker --> kafru["kafru (SurrealDB。定期実行の cron)"]
 ///   worker --> readable_text
 ///   audio_generator --> tts["TTS エンジン (VOICEVOX 互換 / OpenAI 互換)"]
 /// ```
@@ -23,7 +22,6 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct Provider {
     pub(crate) cms: Arc<CmsClient>,
-    pub(crate) kafru_queue: Arc<Queue<'static>>,
     pub(crate) tts: Arc<TtsRegistry>,
     pub(crate) engines: Arc<Engines>,
     /// CMS のテナント ID（TTS のキャッシュをテナントごとに分ける）
@@ -38,12 +36,11 @@ impl std::fmt::Debug for Provider {
 
 impl Provider {
     /// TTS エンジンの設定からレジストリを作る（設定はここで検証する）
-    pub fn new(kafru_queue: Arc<Queue<'static>>, tts_config: &TtsConfig) -> anyhow::Result<Self> {
+    pub fn new(tts_config: &TtsConfig) -> anyhow::Result<Self> {
         let cms = Arc::new(CmsClient::from_env());
         let tenant = cms.tenant().to_string();
         Ok(Self {
             cms,
-            kafru_queue,
             tts: Arc::new(TtsRegistry::from_config(tts_config)?),
             engines: Arc::new(Engines::from_config(tts_config)),
             tenant,
@@ -55,7 +52,6 @@ impl Provider {
             self.cms.clone(),
             self.episode_service(),
             self.episode_generation_service(),
-            self.kafru_queue.clone(),
         )
     }
 

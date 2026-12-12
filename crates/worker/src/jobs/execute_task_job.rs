@@ -1,6 +1,13 @@
+//! kafru の定期実行（番組の `schedule`）が発火したときのハンドラー。
+//!
+//! ここでは実行せず、番組の持ち主のジョブを CMS の `jobs` に積むだけにする（`X-On-Behalf-Of`）。
+//! 実行は手動のジョブと同じく [`crate::usecase::job_queue::JobRunner`] が CMS から取って行うので、
+//! 状態・結果・トークン数はどちらも CMS の `jobs` に残る。
+
 use crate::trace_context;
+use crate::usecase::job_queue::{JobData, JobInbox};
 use crate::usecase::provider::Provider;
-use crate::usecase::task_service::{Args, USAGE_PARAM};
+use crate::usecase::task_service::Args;
 use async_trait::async_trait;
 use kafru::task::{RecordId, TaskHandler};
 use serde_json::Value;
@@ -9,7 +16,6 @@ use std::{
     sync::{Arc, OnceLock},
 };
 use tracing::{field::Empty, Instrument};
-use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 static PROVIDER: OnceLock<Arc<Provider>> = OnceLock::new();
 
@@ -23,32 +29,19 @@ pub(crate) fn create() -> Box<dyn TaskHandler> {
 
 pub(crate) struct ExecuteTaskJob;
 
-/// ジョブ 1 件の span を作る。ジョブを積んだときの trace context があればそれを親にする
-/// （無ければ新しいトレースを始める）
-pub(crate) fn job_span(
-    params: &HashMap<String, Value>,
-    queue_id: Option<&RecordId>,
-) -> tracing::Span {
-    let span = tracing::info_span!(
-        "execute_task",
-        otel.kind = "consumer",
-        job.id = queue_id.map(|id| id.to_string()),
-        otel.status_code = Empty,
-        otel.status_message = Empty,
-    );
-    if let Some(parent) = trace_context::extract_from_params(params) {
-        span.set_parent(parent);
-    }
-    span
+/// 番組の持ち主を調べる窓口（本番は CMS、テストはフェイク）
+#[async_trait]
+pub(crate) trait PodcastOwners: Send + Sync {
+    async fn podcast_owner(&self, podcast_id: &str) -> anyhow::Result<Option<String>>;
 }
 
-/// ジョブの結果を span に書く。失敗なら status を Error にしてメッセージを付ける
-pub(crate) fn record_result(span: &tracing::Span, result: &Result<(), String>) {
-    match result {
-        Ok(()) => {
-            span.record("otel.status_code", "OK");
-        }
-        Err(e) => trace_context::record_error(span, e),
+#[async_trait]
+impl PodcastOwners for crate::usecase::cms_client::CmsClient {
+    async fn podcast_owner(&self, podcast_id: &str) -> anyhow::Result<Option<String>> {
+        Ok(self
+            .get_record_as_service("podcasts", podcast_id)
+            .await?
+            .and_then(|p| p["owner_id"].as_str().map(str::to_string)))
     }
 }
 
@@ -57,116 +50,138 @@ impl TaskHandler for ExecuteTaskJob {
     async fn run(
         &self,
         params: HashMap<String, Value>,
-        queue_id: Option<RecordId>,
+        _queue_id: Option<RecordId>,
         _agent_id: Option<RecordId>,
     ) -> Result<(), String> {
-        let span = job_span(&params, queue_id.as_ref());
-        let result = run(params, queue_id).instrument(span.clone()).await;
-        if let Err(e) = &result {
-            tracing::error!(parent: &span, error = %e, "job failed");
+        let span = tracing::info_span!(
+            "schedule.fire",
+            job.kind = Empty,
+            otel.status_code = Empty,
+            otel.status_message = Empty,
+        );
+        let provider = PROVIDER.get().ok_or("Provider not initialized")?;
+        let cms = provider.cms.as_ref();
+        let result = enqueue_scheduled(cms, cms, &params)
+            .instrument(span.clone())
+            .await;
+        match &result {
+            Ok(_) => {
+                span.record("otel.status_code", "OK");
+            }
+            Err(e) => {
+                tracing::error!(parent: &span, error = %e, "failed to enqueue scheduled job");
+                trace_context::record_error(&span, e);
+            }
         }
-        record_result(&span, &result);
-        result
+        result.map(|_| ())
     }
 }
 
-async fn run(mut params: HashMap<String, Value>, queue_id: Option<RecordId>) -> Result<(), String> {
-    let provider = PROVIDER.get().ok_or("Provider not initialized")?;
-    let task_service = provider.task_service();
-    // traceparent を持たずに積まれたジョブ（定期実行・以前のジョブ）は、ここで始めたトレースを書き足す
-    // （ジョブ一覧がトレース ID を読むため。親ではなく、このジョブの span の traceparent）
-    if let (Some(job_id), None) = (&queue_id, params.get(trace_context::TRACEPARENT_PARAM)) {
-        if let Some(traceparent) = trace_context::traceparent(&tracing::Span::current()) {
-            params.insert(
-                trace_context::TRACEPARENT_PARAM.to_string(),
-                Value::String(traceparent),
-            );
-            if let Err(e) = task_service
-                .update_params(job_id.clone(), params.clone())
-                .await
-            {
-                tracing::warn!("Failed to record trace id: {e}");
-            }
-        }
-    }
-    let args_value = params
-        .get("args")
-        .ok_or("args not found in params")?
-        .clone();
-    let args: Args = serde_json::from_value(args_value).map_err(|e| e.to_string())?;
-    let mut usage = None;
-    let result = task_service
-        .execute_args(args, &mut usage)
+/// 定期実行の引数（`{ args: GenerateEpisode }`）から、番組の持ち主のジョブを積む。積んだジョブの ID を返す
+pub(crate) async fn enqueue_scheduled(
+    owners: &dyn PodcastOwners,
+    inbox: &dyn JobInbox,
+    params: &HashMap<String, Value>,
+) -> Result<String, String> {
+    let args: Args = serde_json::from_value(params.get("args").ok_or("args not found")?.clone())
+        .map_err(|e| e.to_string())?;
+    tracing::Span::current().record("job.kind", args.kind());
+    let Args::GenerateEpisode { podcast_id } = &args else {
+        return Err(format!("定期実行で積めないジョブです: {}", args.kind()));
+    };
+    let owner = owners
+        .podcast_owner(podcast_id)
         .await
-        // context の連鎖まで含めてジョブのメッセージ・span に残す
-        .map_err(|crate::error::Error::Other(e)| format!("{e:#}"));
-    // LLM のトークン数の合計をジョブの結果（引数の `usage`）に残す。失敗したジョブの分も残す
-    if let (Some(job_id), Some(usage)) = (queue_id, usage) {
-        match serde_json::to_value(usage) {
-            Ok(usage) => {
-                params.insert(USAGE_PARAM.to_string(), usage);
-                if let Err(e) = task_service.update_params(job_id, params).await {
-                    tracing::warn!("Failed to record token usage: {e}");
-                }
-            }
-            Err(e) => tracing::warn!("Failed to serialize token usage: {e}"),
-        }
-    }
-    result
+        .map_err(|e| format!("{e:#}"))?
+        .ok_or_else(|| format!("番組 {podcast_id} が無いか、持ち主がいません"))?;
+    let data = JobData::queued(&args, trace_context::traceparent(&tracing::Span::current()))
+        .map_err(|e| format!("{e:#}"))?;
+    inbox
+        .enqueue(&owner, &data)
+        .await
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::trace_context::tests::test_subscriber;
-    use opentelemetry::trace::Status;
+    use crate::usecase::job_queue::{JobRecord, JobStatus};
+    use std::sync::Mutex;
 
-    #[test]
-    fn job_span_continues_trace_of_create_job() {
-        let (subscriber, exporter, provider) = test_subscriber();
-        tracing::subscriber::with_default(subscriber, || {
-            let mut params = HashMap::new();
-            let create_job = tracing::info_span!("create_job");
-            create_job.in_scope(|| {
-                trace_context::insert_into_params(&mut params, &tracing::Span::current());
-            });
-            drop(create_job);
-
-            let job = job_span(&params, None);
-            job.in_scope(|| tracing::info_span!("generate_audio").in_scope(|| {}));
-            record_result(&job, &Err("boom".to_string()));
-            drop(job);
-        });
-        provider.force_flush();
-
-        let spans = exporter.spans();
-        let get = |name: &str| spans.iter().find(|s| s.name == name).unwrap();
-        let (create_job, job, child) = (
-            get("create_job"),
-            get("execute_task"),
-            get("generate_audio"),
-        );
-        // HTTP → ジョブ → ジョブの中の span が 1 本のトレースになる
-        assert_eq!(
-            job.span_context.trace_id(),
-            create_job.span_context.trace_id()
-        );
-        assert_eq!(job.parent_span_id, create_job.span_context.span_id());
-        assert_eq!(child.parent_span_id, job.span_context.span_id());
-        assert_eq!(job.status, Status::error("boom"));
+    #[derive(Default)]
+    struct Fake {
+        owners: HashMap<String, String>,
+        enqueued: Mutex<Vec<(String, JobData)>>,
     }
 
-    #[test]
-    fn job_span_without_trace_context_starts_new_trace() {
-        let (subscriber, exporter, provider) = test_subscriber();
-        tracing::subscriber::with_default(subscriber, || {
-            let job = job_span(&HashMap::new(), None);
-            assert!(trace_context::traceparent(&job).is_some());
-            record_result(&job, &Ok(()));
-        });
-        provider.force_flush();
-        let spans = exporter.spans();
-        assert_eq!(spans.len(), 1);
-        assert_eq!(spans[0].status, Status::Ok);
+    #[async_trait]
+    impl PodcastOwners for Fake {
+        async fn podcast_owner(&self, podcast_id: &str) -> anyhow::Result<Option<String>> {
+            Ok(self.owners.get(podcast_id).cloned())
+        }
+    }
+
+    #[async_trait]
+    impl JobInbox for Fake {
+        async fn enqueue(&self, owner: &str, data: &JobData) -> anyhow::Result<String> {
+            self.enqueued
+                .lock()
+                .unwrap()
+                .push((owner.to_string(), data.clone()));
+            Ok("job1".to_string())
+        }
+        async fn jobs_of(&self, _: &str) -> anyhow::Result<Vec<JobRecord>> {
+            Ok(vec![])
+        }
+    }
+
+    fn params(args: Args) -> HashMap<String, Value> {
+        HashMap::from([("args".to_string(), serde_json::to_value(args).unwrap())])
+    }
+
+    #[tokio::test]
+    async fn scheduled_fire_enqueues_job_of_podcast_owner() {
+        let fake = Fake {
+            owners: HashMap::from([("p1".to_string(), "user:a".to_string())]),
+            ..Default::default()
+        };
+        let id = enqueue_scheduled(
+            &fake,
+            &fake,
+            &params(Args::GenerateEpisode {
+                podcast_id: "p1".to_string(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(id, "job1");
+        let enqueued = fake.enqueued.lock().unwrap();
+        assert_eq!(enqueued[0].0, "user:a");
+        assert_eq!(enqueued[0].1.status, JobStatus::Queued);
+        assert_eq!(enqueued[0].1.args["podcastId"], "p1");
+    }
+
+    #[tokio::test]
+    async fn scheduled_fire_fails_without_podcast_or_other_kinds() {
+        let fake = Fake::default();
+        let missing = enqueue_scheduled(
+            &fake,
+            &fake,
+            &params(Args::GenerateEpisode {
+                podcast_id: "gone".to_string(),
+            }),
+        )
+        .await;
+        assert!(missing.is_err());
+        let other = enqueue_scheduled(
+            &fake,
+            &fake,
+            &params(Args::GenerateAudio {
+                episode_id: "e".to_string(),
+            }),
+        )
+        .await;
+        assert!(other.is_err());
+        assert!(fake.enqueued.lock().unwrap().is_empty());
     }
 }

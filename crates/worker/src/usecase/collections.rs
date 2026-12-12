@@ -310,6 +310,47 @@ pub(crate) fn mails_schema(episodes_id: &str) -> Value {
     })
 }
 
+/// ジョブ: 積んだ人（とサービス）だけが読み書きする。実行するのは worker（[`super::job_queue`]）
+fn jobs_access() -> Value {
+    json!({ "read": "owner", "write": "owner" })
+}
+
+/// ジョブのコレクション名
+pub(crate) const JOBS: &str = "jobs";
+
+/// ジョブ。`args` は worker の `Args`（`type` で種類を表す）。`status` 以下は worker が書く
+pub(crate) fn jobs_schema() -> Value {
+    let text = json!({ "type": "string" });
+    json!({
+        "type": "object",
+        "properties": {
+            "args": {
+                "type": "object",
+                "properties": {
+                    "type": {
+                        "type": "string",
+                        "enum": ["generateAudio", "generateScript", "generateEpisode"]
+                    }
+                },
+                "required": ["type"]
+            },
+            "status": {
+                "type": "string",
+                "enum": ["queued", "running", "succeeded", "failed"]
+            },
+            "error": text,
+            "traceparent": text,
+            "trace_id": text,
+            "usage": { "type": "object" },
+            "worker_id": text,
+            "started_at": text,
+            "finished_at": text
+        },
+        "required": ["args", "status"],
+        "additionalProperties": false
+    })
+}
+
 /// 参照先から順に作成・更新し、得た ID を参照元の `x-ref` に埋め込む
 pub(crate) async fn seed(cms: &CmsClient) -> anyhow::Result<()> {
     cms.ensure_collection("voices", voices_schema(), voices_access())
@@ -324,6 +365,8 @@ pub(crate) async fn seed(cms: &CmsClient) -> anyhow::Result<()> {
         .ensure_collection("episodes", episodes_schema(&podcasts), access())
         .await?;
     cms.ensure_collection("mails", mails_schema(&episodes), access())
+        .await?;
+    cms.ensure_collection(JOBS, jobs_schema(), jobs_access())
         .await?;
     let llm_models = cms
         .ensure_collection(LLM_MODELS, llm_models_schema(), llm_models_access())
