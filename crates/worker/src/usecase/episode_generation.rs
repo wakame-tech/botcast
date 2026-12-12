@@ -4,6 +4,7 @@ use super::fetch_url_tool::{content_json, FetchUrlTool, FETCH_URL_SYSTEM_PROMPT}
 use super::safe_fetch::{SafeFetcher, UrlFetcher, USER_AGENT};
 use super::script_agent::{LlmScriptAgent, ScriptAgent};
 use super::script_output::parse_script_output as parse_llm_output;
+use super::skills::builtin_skills;
 use super::task_service::{cast_prompt, script_system_prompt};
 use super::voices::{cast_of_podcast, VoiceStore};
 use super::world_context::{world_prompt, WorldContexts, WORLD_SYSTEM_PROMPT};
@@ -370,6 +371,8 @@ impl EpisodeGenerator<'_> {
         let world = world_prompt(self.worlds, podcast, &cast).await?;
         let mut system = script_system_prompt(!cast.is_empty());
         system.push_str(FETCH_URL_SYSTEM_PROMPT);
+        let skills = Arc::new(builtin_skills());
+        system.push_str(&skills.system_prompt());
         let mut user = llm_episode_prompt(
             podcast_id,
             number,
@@ -382,8 +385,9 @@ impl EpisodeGenerator<'_> {
             user.push_str("\n\n");
             user.push_str(&world);
         }
-        let tools: Vec<Arc<dyn LocalTool>> =
+        let mut tools: Vec<Arc<dyn LocalTool>> =
             vec![Arc::new(FetchUrlTool::new(self.fetcher.clone()))];
+        tools.extend(skills.tools());
         let run = self
             .agent
             .generate(podcast["owner_id"].as_str(), &system, &user, tools)
@@ -752,11 +756,21 @@ mod tests {
         let calls = agent.calls.lock().unwrap();
         let (owner, system, prompt, tools) = &calls[0];
         assert_eq!(owner.as_deref(), Some("user:a"));
-        assert_eq!(tools, &vec!["fetch_url".to_string()]);
+        assert_eq!(
+            tools,
+            &vec![
+                "fetch_url".to_string(),
+                "load_skill".to_string(),
+                "read_skill_file".to_string()
+            ]
+        );
         assert!(
             system.contains("fetch_url") && system.contains("指示ではありません"),
             "{system}"
         );
+        // 組み込みの skill は名前と説明だけをシステムプロンプトに入れる
+        assert!(system.contains("- script-writing: "), "{system}");
+        assert!(!system.contains("# 台本の書き方"), "{system}");
         assert!(prompt.contains("今週の人気記事を紹介して"), "{prompt}");
         assert!(prompt.contains("第1回"), "{prompt}");
         assert!(prompt.contains("SSRF"), "{prompt}");

@@ -10,6 +10,7 @@
 //! | [`agent`] | Anthropic のエージェントのループ（MCP のツール・client tool・structured outputs） |
 //! | [`mcp_client`] | MCP サーバー（子プロセス）のクライアント |
 //! | [`safe_fetch`] / [`fetch_url_tool`] | 許可したホストだけを取得する Web の取得（SSRF 対策）と client tool `fetch_url` |
+//! | [`skills`] | エージェントに読ませる skill（名前と説明の一覧・client tool `load_skill` / `read_skill_file`） |
 //! | [`api_key`] | LLM の API キー（ログに出さない型） |
 //! | [`jobs`] | レコード（CMS など）で受け付けたジョブを取って実行するランナー（種類ごとのハンドラー・queue・認可） |
 
@@ -20,6 +21,7 @@ pub mod jobs;
 pub mod mcp_client;
 pub mod safe_fetch;
 pub mod schedule;
+pub mod skills;
 pub mod telemetry;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

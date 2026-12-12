@@ -7,6 +7,7 @@ use super::job_queue::JobExecutor;
 use super::safe_fetch::{SafeFetcher, UrlFetcher, USER_AGENT};
 use super::script_agent::{LlmScriptAgent, ScriptAgent};
 use super::script_output::{parse_script_output, save_script};
+use super::skills::builtin_skills;
 use super::voices::{cast_of_podcast, Voice};
 use super::world_context::{world_prompt, WORLD_SYSTEM_PROMPT};
 use crate::error::Error;
@@ -189,6 +190,8 @@ impl TaskService {
             .map_err(Error::Other)?;
         let mut system = script_system_prompt(!cast.is_empty());
         system.push_str(FETCH_URL_SYSTEM_PROMPT);
+        let skills = Arc::new(builtin_skills());
+        system.push_str(&skills.system_prompt());
 
         let mut full_prompt = format!("エピソードID: {}\n\n{}", episode_id, prompt);
         if let Some(cast) = cast_prompt(&cast) {
@@ -203,7 +206,8 @@ impl TaskService {
 
         // Web は許可したホストだけを worker が取得する（CMS のスクリプトのサンドボックスはネットワークを使えない）
         let fetcher: Arc<dyn UrlFetcher> = Arc::new(SafeFetcher::new(self.cms.clone(), USER_AGENT));
-        let tools: Vec<Arc<dyn LocalTool>> = vec![Arc::new(FetchUrlTool::new(fetcher))];
+        let mut tools: Vec<Arc<dyn LocalTool>> = vec![Arc::new(FetchUrlTool::new(fetcher))];
+        tools.extend(skills.tools());
         let run = LlmScriptAgent::new(self.cms.clone())
             .generate(podcast["owner_id"].as_str(), &system, &full_prompt, tools)
             .await;

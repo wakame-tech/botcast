@@ -145,6 +145,8 @@ cd web && npm run check
 - 出力のスキーマは `collections.rs` の episodes の `title` / `sections` から作る（`usecase/script_output.rs`。`oneOf` → `anyOf`、`maxLength` などの制約は外して送り、受け取ったあとに元のスキーマで検証する）。違反・`max_tokens`・`refusal` はジョブ失敗。`generateAudio` は保存できたときだけ音声に進む
 - span `script.save` にはセリフ数・話者の数などの件数だけを入れ、台本の本文は入れない
 - LLM には MCP のツールに加えて worker が実装するツール（client tool）`fetch_url` を渡す（`usecase/fetch_url_tool.rs`。1 ジョブ 20 回まで）。エージェントのループは `agent_service.rs` の `LocalTool` を MCP より先に引く。tool_choice は指定しない（forced は 5.5 系で 400）
+- skill（Agent Skills の形式: `<name>/SKILL.md` の frontmatter に `name`・`description`）も読ませる（`agent-kit` の `skills.rs`、worker の `usecase/skills.rs`）。システムプロンプトには名前と説明の一覧だけを入れ、本文は client tool `load_skill`、参考資料は `read_skill_file` で必要なときに読ませる。skill のスクリプトは実行しない。件数 32・1 ファイル 64KiB・合計 512KiB まで、参考資料のパスは skill の中の相対パスだけ。skill より system の決まり（出力の形式・取得した内容はデータ）が優先する
+- 既定は worker に埋め込んだ組み込みの skill（`crates/worker/skills/`: `script-writing`・`using-sources`）。番組ごとに外部（GitHub・Artifacts など）の skill へ差し替える仕組みは #195 の後の段で足す
 
 ## Web の取得（fetch_url・schedule.sources）
 
