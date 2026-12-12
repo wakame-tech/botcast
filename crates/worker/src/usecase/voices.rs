@@ -482,6 +482,7 @@ impl<'a> SpeakerResolver<'a> {
                         Ok(voice) => resolved.push(ResolvedSection::Serif {
                             voice,
                             text: serif.text,
+                            overlap_at: serif.overlap_at,
                         }),
                         Err(reason) => errors.push(format!(
                             "sections[{i}] speaker {:?}: {reason}",

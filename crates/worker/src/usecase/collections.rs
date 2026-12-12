@@ -388,7 +388,9 @@ pub(crate) fn episodes_schema(podcasts_id: &str) -> Value {
                                 "speaker": { "type": "string" },
                                 "text": { "type": "string" },
                                 // 口調・感情の指定（自由文）
-                                "style": { "type": "string", "maxLength": STYLE_MAX_LENGTH }
+                                "style": { "type": "string", "maxLength": STYLE_MAX_LENGTH },
+                                // 直前の（重ねない・レイヤでない）セクションに重ねて話し始める位置（0〜1）。相づち・割り込み・同時に話す
+                                "overlap_at": { "type": "number", "minimum": 0, "maximum": 1 }
                             },
                             "required": ["type", "speaker", "text"],
                             "additionalProperties": false
@@ -399,7 +401,15 @@ pub(crate) fn episodes_schema(podcasts_id: &str) -> Value {
                                 "type": { "const": "Audio" },
                                 "url": { "type": "string" },
                                 "from": { "type": "number" },
-                                "to": { "type": "number" }
+                                "to": { "type": "number" },
+                                "overlap_at": { "type": "number", "minimum": 0, "maximum": 1 },
+                                // レイヤ（BGM・DJ の曲など。名前ごとに独立、数は任意）。本線の下で鳴らし、
+                                // 同じレイヤの次のセクションで入れ替わる。url が空なら止める
+                                "layer": { "type": "string", "pattern": "^[a-z0-9_-]{1,32}$" },
+                                "loop": { "type": "boolean" },
+                                "volume": { "type": "number", "minimum": 0, "maximum": 1 },
+                                "fade_in": { "type": "number", "minimum": 0, "maximum": 30 },
+                                "fade_out": { "type": "number", "minimum": 0, "maximum": 30 }
                             },
                             "required": ["type", "url"],
                             "additionalProperties": false

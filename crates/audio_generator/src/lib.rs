@@ -9,7 +9,8 @@
 //! - [`config`] / [`registry::TtsRegistry`]: 環境変数（`TTS_ENGINES` / `TTS_ENGINE_<NAME>_*`、互換の
 //!   `VOICEVOX_ENDPOINT`）から作るエンジンの一覧
 //! - [`generate_audio`] はエンジン非依存の共通の層。文の分割（[`text`]）・キャッシュ・エンジンごとの同時実行数・
-//!   正規化（44.1kHz・s16・2ch の wav）・長さと SRT・結合
+//!   正規化（44.1kHz・s16・2ch の wav）・長さと SRT・結合。重ねるセクション（相づち・同時に話す）と BGM は
+//!   [`timeline`] で時刻に割り付けて ffmpeg で混ぜる
 //! - [`models::resolve_legacy_sections`]: 旧形式の `speaker`（VOICEVOX のスタイル ID）を既定のエンジンの声にする互換の層
 //!
 //! # 依存サービス
@@ -22,5 +23,6 @@ pub mod generate_audio;
 pub mod models;
 pub mod registry;
 pub mod text;
+pub mod timeline;
 pub mod tts;
 pub mod workdir;

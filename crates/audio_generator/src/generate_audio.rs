@@ -2,10 +2,14 @@
 //! 長さと SRT → 結合。
 
 use crate::{
-    ffmpeg::{concat_audios, normalize, slice_and_normalize, wav_duration},
+    ffmpeg::{
+        concat_audios, concat_to, mix, normalize, silence, slice_and_normalize, wav_duration,
+        LayerInput, OverlayInput,
+    },
     models::{AudioSection, ResolvedSection, ResolvedVoice},
     registry::{EngineEntry, TtsRegistry},
     text::{split_text, MAX_SENTENCE_CHARS},
+    timeline::{layout, LayerSpec, MainPiece, Placement},
     tts::SynthesisRequest,
     workdir::WorkDir,
 };
@@ -250,13 +254,23 @@ pub async fn generate_audio_in_dir(
         .with_context(|| format!("failed to create {}", run_dir.display()))?;
     let dir = run_dir.as_path();
 
-    // 文に分け、各文のキャッシュの置き場を決める
+    // 文に分け、各文のキャッシュの置き場を決める。セクションごとに並べ方と音声（items の添字）を持つ
     let mut items = vec![];
+    let mut groups: Vec<(Placement, Vec<usize>)> = vec![];
     // エンジンの版（キャッシュのキーに入れる）はジョブごとにエンジン 1 つにつき 1 回だけ取る
     let mut versions: HashMap<String, String> = HashMap::new();
     for section in sections {
         match section {
-            ResolvedSection::Serif { voice, text } => {
+            ResolvedSection::Serif {
+                voice,
+                text,
+                overlap_at,
+            } => {
+                let placement = match overlap_at {
+                    Some(at) => Placement::Overlay { at },
+                    None => Placement::Main,
+                };
+                let mut indices = vec![];
                 let entry = registry.entry(&voice.engine)?.clone();
                 if !versions.contains_key(&voice.engine) {
                     versions.insert(voice.engine.clone(), entry.engine.version().await);
@@ -269,6 +283,7 @@ pub async fn generate_audio_in_dir(
                         continue;
                     }
                     let key = cache_key(&voice.engine, engine_version, &voice, &prepared);
+                    indices.push(items.len());
                     items.push(Item::Tts {
                         entry: entry.clone(),
                         voice: voice.clone(),
@@ -277,9 +292,32 @@ pub async fn generate_audio_in_dir(
                         path: cache_dir.join(format!("{key}.wav")),
                     });
                 }
+                groups.push((placement, indices));
+            }
+            ResolvedSection::Audio(section) if section.is_layer_stop() => {
+                groups.push((
+                    Placement::LayerStop {
+                        name: section.layer.clone().unwrap_or_default(),
+                    },
+                    vec![],
+                ));
             }
             ResolvedSection::Audio(section) => {
+                let placement = if let Some(name) = &section.layer {
+                    Placement::Layer(LayerSpec {
+                        name: name.clone(),
+                        volume: section.volume.unwrap_or(1.0),
+                        looped: section.r#loop == Some(true),
+                        fade_in: section.fade_in.unwrap_or(0.0),
+                        fade_out: section.fade_out.unwrap_or(0.0),
+                    })
+                } else if let Some(at) = section.overlap_at {
+                    Placement::Overlay { at }
+                } else {
+                    Placement::Main
+                };
                 let path = dir.join(format!("audio_{}.wav", items.len()));
+                groups.push((placement, vec![items.len()]));
                 items.push(Item::Audio { section, path });
             }
         }
@@ -337,24 +375,100 @@ pub async fn generate_audio_in_dir(
     )
     .await?;
 
-    // 長さと SRT は正規化後の wav から測る
-    let mut srt = Subtitles::new();
-    let mut duration = Duration::ZERO;
-    let mmss = |d: &Duration| format!("{:02}:{:02}", d.as_secs() / 60, d.as_secs() % 60);
-    for (i, item) in items.iter().enumerate() {
-        let (start, end) = (duration, duration + wav_duration(item.path())?);
-        tracing::info!("{} -> {}: {}", mmss(&start), mmss(&end), item.subtitle());
-        srt.push(Subtitle::new(
-            i,
-            Timestamp::from_milliseconds(start.as_millis() as u32),
-            Timestamp::from_milliseconds(end.as_millis() as u32),
-            item.subtitle().to_string(),
-        ));
-        duration = end;
+    // 長さは正規化後の wav から測り、時刻に割り付ける
+    let durations: Vec<f64> = items
+        .iter()
+        .map(|item| wav_duration(item.path()).map(|d| d.as_secs_f64()))
+        .collect::<Result<_>>()?;
+    let timeline = layout(
+        &groups
+            .iter()
+            .map(|(placement, indices)| {
+                (
+                    placement.clone(),
+                    indices.iter().map(|&i| durations[i]).collect(),
+                )
+            })
+            .collect::<Vec<_>>(),
+    );
+    if timeline.total <= 0.0 {
+        bail!("no sentence to synthesize");
     }
 
-    let paths: Vec<PathBuf> = items.iter().map(|item| item.path().to_path_buf()).collect();
-    let out_path = concat_audios(dir, &paths).await?;
+    // SRT は鳴り始めの順（重ねたセリフも入れる。レイヤは入れない）
+    let mut cues: Vec<(f64, usize)> = timeline
+        .starts
+        .iter()
+        .map(|&(s, k, start)| (start, groups[s].1[k]))
+        .collect();
+    cues.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut srt = Subtitles::new();
+    let mmss = |d: f64| format!("{:02}:{:02}", d as u64 / 60, d as u64 % 60);
+    for (n, (start, i)) in cues.iter().enumerate() {
+        let end = start + durations[*i];
+        tracing::info!(
+            "{} -> {}: {}",
+            mmss(*start),
+            mmss(end),
+            items[*i].subtitle()
+        );
+        srt.push(Subtitle::new(
+            n,
+            Timestamp::from_milliseconds((start * 1000.0) as u32),
+            Timestamp::from_milliseconds((end * 1000.0) as u32),
+            items[*i].subtitle().to_string(),
+        ));
+    }
+
+    let out_path = if timeline.overlays.is_empty() && timeline.layers.is_empty() {
+        let paths: Vec<PathBuf> = timeline
+            .main
+            .iter()
+            .filter_map(|piece| match piece {
+                MainPiece::Clip(s, k) => Some(items[groups[*s].1[*k]].path().to_path_buf()),
+                MainPiece::Silence(_) => None,
+            })
+            .collect();
+        concat_audios(dir, &paths).await?
+    } else {
+        // 本線（間の無音を含む）を wav にしてから、重ねる音声とレイヤを混ぜる
+        let mut paths = vec![];
+        for (n, piece) in timeline.main.iter().enumerate() {
+            match piece {
+                MainPiece::Clip(s, k) => paths.push(items[groups[*s].1[*k]].path().to_path_buf()),
+                MainPiece::Silence(secs) => {
+                    let path = dir.join(format!("silence_{n}.wav"));
+                    silence(&path, *secs).await?;
+                    paths.push(path);
+                }
+            }
+        }
+        let main = dir.join("main.wav");
+        concat_to(dir, &paths, &main, false).await?;
+        let overlays: Vec<OverlayInput> = timeline
+            .overlays
+            .iter()
+            .map(|&(s, k, start)| OverlayInput {
+                path: items[groups[s].1[k]].path().to_path_buf(),
+                start,
+            })
+            .collect();
+        let layers: Vec<LayerInput> = timeline
+            .layers
+            .iter()
+            .map(|l| LayerInput {
+                path: items[groups[l.section].1[0]].path().to_path_buf(),
+                start: l.start,
+                end: l.end,
+                volume: l.spec.volume,
+                looped: l.spec.looped,
+                fade_in: l.spec.fade_in,
+                fade_out: l.spec.fade_out,
+            })
+            .collect();
+        mix(dir, &main, &overlays, &layers).await?
+    };
+    let duration = Duration::from_secs_f64(timeline.total);
 
     Ok(SynthesisResult {
         out_path,
