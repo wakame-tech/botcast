@@ -50,6 +50,20 @@ export function recordToFetchAllowedHost(record: CmsRecord): FetchAllowedHost {
 	};
 }
 
+/**
+ * 台本生成の LLM に読ませる skill の差し替え (無ければ worker の組み込み)。
+ * `github` は公開 repo の `<path>/<name>/SKILL.md`、`inline` は番組に直接書いた SKILL.md
+ */
+export type PodcastSkills =
+	| {
+			source: "github";
+			repo: string;
+			ref?: string;
+			path?: string;
+			include?: string[];
+	  }
+	| { source: "inline"; items: string[] };
+
 /** 配役: 台本の `speaker` に書く別名 → 声 (voices) の slug */
 export type Cast = Record<string, string>;
 
@@ -62,6 +76,7 @@ export interface Podcast {
 	owner_id: string | null;
 	schedule?: PodcastSchedule;
 	cast: Cast;
+	skills?: PodcastSkills;
 }
 
 /** CMS に保存したファイルのフィールド (`/images/{field}` のアップロードで CMS が書き込む) */
@@ -193,6 +208,7 @@ export function recordToPodcast(record: CmsRecord): Podcast {
 		owner_id: record.owner_id,
 		schedule: d.schedule as PodcastSchedule | undefined,
 		cast: (d.cast as Cast | undefined) ?? {},
+		skills: d.skills as PodcastSkills | undefined,
 	};
 }
 

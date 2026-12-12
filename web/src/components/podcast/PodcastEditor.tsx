@@ -1,4 +1,9 @@
 import { JsonSchemaForm } from "@/components/JsonSchemaForm";
+import {
+	SkillsField,
+	skillsDraft,
+	skillsFromDraft,
+} from "@/components/podcast/SkillsField";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -13,6 +18,7 @@ import {
 	CMS_TENANT,
 	type Cast,
 	type PodcastSchedule,
+	type PodcastSkills,
 	type ScheduleGenerator,
 	recordToFetchAllowedHost,
 	recordToScript,
@@ -54,11 +60,20 @@ export interface PodcastEditorValues {
 	cast: Cast;
 	/** 保存しない (消す) ときは undefined */
 	schedule: PodcastSchedule | undefined;
+	/** 組み込みの skill を使う (差し替えない) ときは undefined */
+	skills: PodcastSkills | undefined;
 }
 
-/** 新しい番組の data。自動生成を保存しないときは schedule のキーごと外す */
-export const toPodcastData = ({ schedule, ...rest }: PodcastEditorValues) =>
-	schedule ? { ...rest, schedule } : rest;
+/** 新しい番組の data。自動生成・skill の差し替えを保存しないときはキーごと外す */
+export const toPodcastData = ({
+	schedule,
+	skills,
+	...rest
+}: PodcastEditorValues) => ({
+	...rest,
+	...(schedule ? { schedule } : {}),
+	...(skills ? { skills } : {}),
+});
 
 interface CastRow {
 	key: number;
@@ -110,6 +125,8 @@ export function PodcastEditor({
 	const [sourcesText, setSourcesText] = useState(
 		(schedule?.sources ?? []).join("\n"),
 	);
+	const [skills, setSkills] = useState(() => skillsDraft(initial?.skills));
+	const skillsResult = skillsFromDraft(skills);
 
 	const { list: voices, voices: voiceMap } = useVoices();
 	const { data: scriptRecords } = $cms.useQuery(
@@ -164,7 +181,11 @@ export function PodcastEditor({
 					: "自動生成の設定には、LLM への指示を書いてください"
 				: null;
 
-	const invalid = title.trim() === "" || !!castError || !!scheduleError;
+	const invalid =
+		title.trim() === "" ||
+		!!castError ||
+		!!scheduleError ||
+		!!skillsResult.error;
 
 	const buildSchedule = (): PodcastSchedule | undefined => {
 		// スキーマは script なら script_id、llm なら prompt を求める。足りなければ保存しない
@@ -193,6 +214,7 @@ export function PodcastEditor({
 							.map((r) => [r.alias.trim(), r.slug]),
 					),
 					schedule: buildSchedule(),
+					skills: skillsResult.value,
 				});
 			}}
 		>
@@ -413,6 +435,12 @@ export function PodcastEditor({
 			{scheduleError && (
 				<p className="m-0 text-sm text-destructive">{scheduleError}</p>
 			)}
+
+			<SkillsField
+				draft={skills}
+				onChange={setSkills}
+				error={skillsResult.error}
+			/>
 
 			<div className="flex items-center gap-3 border-t border-border pt-6">
 				<Button type="submit" disabled={invalid || pending}>

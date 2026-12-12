@@ -1,7 +1,21 @@
 //! 台本生成のエージェントに読ませる skill（[`agent_kit::skills`]）。
 //!
-//! 既定は worker に埋め込んだ最小の skill（`crates/worker/skills/<name>/SKILL.md`）。
-//! 番組ごとの差し替え（GitHub・Artifacts など）は後の段で足す（#195）
+//! - 既定は worker に埋め込んだ最小の skill（`crates/worker/skills/<name>/SKILL.md`）
+//! - 番組の `skills` で、持ち主が自己責任で差し替えられる（組み込みとまるごと入れ替える）
+//!   - `{ source: "github", repo, ref?, path? }`: 公開 GitHub repo の `<path>/<name>/SKILL.md`
+//!   - `{ source: "inline", items: [SKILL.md の本文, ...] }`: 番組に直接書いた SKILL.md（番組と同じく公開）
+//! - 差し替えた skill を読めなければジョブを失敗させる（組み込みに黙って戻さない）
+//! - GitHub は API の tree で種類・大きさを確かめてから、commit の SHA で固定した raw を取る。
+//!   symlink・submodule は読まない。どの commit を使ったかは span `skills.load` に残す
+
+use anyhow::{bail, ensure, Context};
+use async_trait::async_trait;
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+use tracing::Instrument;
 
 pub(crate) use agent_kit::skills::*;
 
@@ -10,6 +24,20 @@ const BUILTIN_SKILL_MDS: &[&str] = &[
     include_str!("../../skills/script-writing/SKILL.md"),
     include_str!("../../skills/using-sources/SKILL.md"),
 ];
+
+/// `repo`（`owner/name`）の形。スキーマ（`collections.rs`）と worker の両方で確かめる
+pub(crate) const GITHUB_REPO_PATTERN: &str =
+    "^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9._-]*$";
+/// `ref`（ブランチ・タグ・commit）の形。`-` や `/` で始まらない
+pub(crate) const GITHUB_REF_PATTERN: &str = "^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$";
+/// `path`（skill のディレクトリが並ぶ場所。repo の中の相対パス）の形
+pub(crate) const SKILLS_PATH_PATTERN: &str = "^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$";
+/// 1 組の skill のファイル（SKILL.md と参考資料）の数の上限（GitHub から取る回数を抑える）
+const MAX_FILES: usize = 100;
+/// GitHub の 1 回の取得のタイムアウト
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// GitHub から 1 組を読み終えるまでのタイムアウト
+const LOAD_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// 組み込みの skill の組
 pub(crate) fn builtin_skills() -> SkillSet {
@@ -20,9 +48,503 @@ pub(crate) fn builtin_skills() -> SkillSet {
     SkillSet::new(skills).expect("built-in skills are within the limits")
 }
 
+/// 番組の `skills`
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "source", rename_all = "lowercase")]
+pub(crate) enum SkillsConfig {
+    Github {
+        repo: String,
+        #[serde(rename = "ref")]
+        git_ref: Option<String>,
+        path: Option<String>,
+        /// 使う skill の名前（無ければ全部）
+        include: Option<Vec<String>>,
+    },
+    Inline {
+        items: Vec<String>,
+    },
+}
+
+/// 読み込んだ skill と、どこから読んだか
+pub(crate) struct LoadedSkills {
+    pub set: Arc<SkillSet>,
+    /// `builtin` / `inline` / `github:<owner>/<name>`
+    pub source: String,
+    /// GitHub なら使った commit の SHA
+    pub revision: Option<String>,
+}
+
+/// 番組の skill を読む窓口（テストで差し替える）
+#[async_trait]
+pub(crate) trait SkillLoader: Send + Sync {
+    async fn load(&self, podcast: &Value) -> anyhow::Result<LoadedSkills>;
+}
+
+/// 公開 GitHub repo から skill のファイルを読む窓口（テストで差し替える）
+#[async_trait]
+pub(crate) trait GitHubFiles: Send + Sync {
+    /// `git_ref`（無ければ既定のブランチ）の commit の SHA
+    async fn resolve(&self, repo: &str, git_ref: &str) -> anyhow::Result<String>;
+    /// commit の全ファイル（再帰）
+    async fn tree(&self, repo: &str, sha: &str) -> anyhow::Result<Vec<TreeEntry>>;
+    /// commit のファイルの中身
+    async fn raw(&self, repo: &str, sha: &str, path: &str) -> anyhow::Result<Vec<u8>>;
+}
+
+/// GitHub の tree の 1 項目
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub(crate) struct TreeEntry {
+    pub path: String,
+    /// `100644` / `100755`（ふつうのファイル）・`120000`（symlink）・`160000`（submodule）など
+    pub mode: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub size: Option<u64>,
+}
+
+impl TreeEntry {
+    fn is_regular_file(&self) -> bool {
+        self.kind == "blob" && (self.mode == "100644" || self.mode == "100755")
+    }
+}
+
+/// 本番の [`SkillLoader`]: 組み込み・番組に直接書いたもの・公開 GitHub repo
+pub(crate) struct PodcastSkills {
+    pub github: Arc<dyn GitHubFiles>,
+}
+
+#[async_trait]
+impl SkillLoader for PodcastSkills {
+    async fn load(&self, podcast: &Value) -> anyhow::Result<LoadedSkills> {
+        let span = tracing::info_span!(
+            "skills.load",
+            skills.source = tracing::field::Empty,
+            skills.revision = tracing::field::Empty,
+            skills.count = tracing::field::Empty,
+        );
+        let loaded = self.load_inner(podcast).instrument(span.clone()).await?;
+        span.record("skills.source", loaded.source.as_str());
+        if let Some(rev) = &loaded.revision {
+            span.record("skills.revision", rev.as_str());
+        }
+        span.record("skills.count", loaded.set.names().count());
+        Ok(loaded)
+    }
+}
+
+impl PodcastSkills {
+    async fn load_inner(&self, podcast: &Value) -> anyhow::Result<LoadedSkills> {
+        let config = match podcast["data"].get("skills") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                serde_json::from_value::<SkillsConfig>(v.clone())
+                    .context("番組の skills の設定が正しくありません")?,
+            ),
+        };
+        let loaded: anyhow::Result<LoadedSkills> = match config {
+            None => Ok(LoadedSkills {
+                set: Arc::new(builtin_skills()),
+                source: "builtin".into(),
+                revision: None,
+            }),
+            Some(SkillsConfig::Inline { items }) => {
+                let skills = items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, md)| Skill::parse(md).with_context(|| format!("skills.items[{i}]")))
+                    .collect::<anyhow::Result<Vec<_>>>()?;
+                Ok(LoadedSkills {
+                    set: Arc::new(SkillSet::new(skills)?),
+                    source: "inline".into(),
+                    revision: None,
+                })
+            }
+            Some(SkillsConfig::Github {
+                repo,
+                git_ref,
+                path,
+                include,
+            }) => {
+                let (skills, sha) = tokio::time::timeout(
+                    LOAD_TIMEOUT,
+                    load_github(
+                        self.github.as_ref(),
+                        &repo,
+                        git_ref.as_deref(),
+                        path.as_deref(),
+                        include.as_deref(),
+                    ),
+                )
+                .await
+                .context("GitHub から skill を読むのに時間がかかりすぎました")??;
+                Ok(LoadedSkills {
+                    set: Arc::new(skills),
+                    source: format!("github:{repo}"),
+                    revision: Some(sha),
+                })
+            }
+        };
+        loaded.context("skill を読めませんでした（番組の skills の設定を確かめてください）")
+    }
+}
+
+/// [`GITHUB_REPO_PATTERN`] と同じ確かめ
+fn valid_repo(repo: &str) -> bool {
+    let Some((owner, name)) = repo.split_once('/') else {
+        return false;
+    };
+    let owner_ok = owner
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphanumeric())
+        && owner.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    let name_ok = name
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    owner_ok && name_ok
+}
+
+/// [`GITHUB_REF_PATTERN`]・[`SKILLS_PATH_PATTERN`] と同じ確かめに、`.`・`..`・空の要素の禁止を足す
+fn valid_ref_or_path(s: &str) -> bool {
+    s.len() <= 200
+        && s.chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-'))
+        && s.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
+}
+
+/// 公開 GitHub repo の `<path>/<name>/SKILL.md` と、同じディレクトリの下の参考資料を読む
+pub(crate) async fn load_github(
+    github: &dyn GitHubFiles,
+    repo: &str,
+    git_ref: Option<&str>,
+    path: Option<&str>,
+    include: Option<&[String]>,
+) -> anyhow::Result<(SkillSet, String)> {
+    ensure!(valid_repo(repo), "invalid repo {repo:?}");
+    if let Some(r) = git_ref {
+        ensure!(
+            valid_ref_or_path(r) && !r.contains(".."),
+            "invalid ref {r:?}"
+        );
+    }
+    let prefix = match path.map(|p| p.trim_end_matches('/')) {
+        None | Some("") => String::new(),
+        Some(p) => {
+            ensure!(valid_ref_or_path(p), "invalid path {p:?}");
+            format!("{p}/")
+        }
+    };
+    let sha = github.resolve(repo, git_ref.unwrap_or("HEAD")).await?;
+    ensure!(
+        sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit()),
+        "GitHub returned an unexpected commit id"
+    );
+    let tree = github.tree(repo, &sha).await?;
+
+    // `<prefix><name>/SKILL.md`（ふつうのファイル）がある名前が skill
+    let mut names = vec![];
+    for e in &tree {
+        let Some(rest) = e.path.strip_prefix(&prefix) else {
+            continue;
+        };
+        if let Some(name) = rest.strip_suffix("/SKILL.md") {
+            if !name.contains('/') && e.is_regular_file() {
+                names.push(name.to_string());
+            }
+        }
+    }
+    if let Some(include) = include {
+        for want in include {
+            ensure!(
+                names.contains(want),
+                "{repo}@{sha} has no {prefix}{want}/SKILL.md"
+            );
+        }
+        names.retain(|n| include.contains(n));
+    }
+    if names.is_empty() {
+        bail!("{repo}@{sha} has no {prefix}<name>/SKILL.md");
+    }
+    if names.len() > MAX_SKILLS {
+        bail!("{repo} has {} skills (max {MAX_SKILLS})", names.len());
+    }
+
+    // 読むファイルを決め、大きさを tree で確かめてから取る（symlink・submodule・ディレクトリは読まない）。
+    // SKILL.md は全部が上限に収まらなければ失敗。参考資料は上限・件数に収まる分だけ読み、残りとバイナリは飛ばす
+    let mut files: Vec<(&str, &str, &TreeEntry)> = vec![];
+    let mut total: u64 = 0;
+    for name in &names {
+        let path = format!("{prefix}{name}/SKILL.md");
+        let e = tree.iter().find(|e| e.path == path).expect("listed above");
+        let size = e.size.unwrap_or(u64::MAX);
+        ensure!(
+            size <= MAX_FILE_BYTES as u64,
+            "{path} is larger than {MAX_FILE_BYTES} bytes"
+        );
+        total += size;
+        ensure!(
+            total <= MAX_TOTAL_BYTES as u64,
+            "SKILL.md files are larger than {MAX_TOTAL_BYTES} bytes in total"
+        );
+        files.push((name, "SKILL.md", e));
+    }
+    let mut skipped = 0usize;
+    for name in &names {
+        let dir = format!("{prefix}{name}/");
+        for e in tree.iter().filter(|e| e.path.starts_with(&dir)) {
+            let rel = &e.path[dir.len()..];
+            if rel == "SKILL.md" || !e.is_regular_file() {
+                continue;
+            }
+            let size = e.size.unwrap_or(u64::MAX);
+            if is_binary_name(rel)
+                || size > MAX_FILE_BYTES as u64
+                || total + size > MAX_TOTAL_BYTES as u64
+                || files.len() >= MAX_FILES
+            {
+                skipped += 1;
+                continue;
+            }
+            total += size;
+            files.push((name, rel, e));
+        }
+    }
+    if skipped > 0 {
+        tracing::info!(
+            skills.skipped_files = skipped,
+            "skipped skill reference files"
+        );
+    }
+
+    let mut skill_mds = BTreeMap::new();
+    let mut extra: BTreeMap<&str, Vec<(String, String)>> = BTreeMap::new();
+    for (name, rel, e) in files {
+        let bytes = github.raw(repo, &sha, &e.path).await?;
+        ensure!(
+            bytes.len() <= MAX_FILE_BYTES,
+            "{} is larger than {MAX_FILE_BYTES} bytes",
+            e.path
+        );
+        if rel == "SKILL.md" {
+            let text =
+                String::from_utf8(bytes).with_context(|| format!("{} is not UTF-8", e.path))?;
+            skill_mds.insert(name, text);
+        } else if let Ok(text) = String::from_utf8(bytes) {
+            // 画像などのテキストでない参考資料は読ませない
+            extra.entry(name).or_default().push((rel.to_string(), text));
+        }
+    }
+    let mut skills = vec![];
+    for (dir_name, md) in skill_mds {
+        let mut skill =
+            Skill::parse(&md).with_context(|| format!("{prefix}{dir_name}/SKILL.md"))?;
+        ensure!(
+            skill.name == dir_name,
+            "{prefix}{dir_name}/SKILL.md has name {:?}; it must match the directory",
+            skill.name
+        );
+        for (rel, text) in extra.remove(dir_name).unwrap_or_default() {
+            skill = skill.with_file(rel, text);
+        }
+        skills.push(skill);
+    }
+    Ok((SkillSet::new(skills)?, sha))
+}
+
+/// 読ませても意味の無い（テキストでない）参考資料
+fn is_binary_name(path: &str) -> bool {
+    const EXTS: &[&str] = &[
+        "png", "jpg", "jpeg", "gif", "webp", "ico", "bmp", "svgz", "ttf", "otf", "woff", "woff2",
+        "pdf", "zip", "gz", "tar", "mp3", "wav", "mp4", "mov", "docx", "xlsx", "pptx", "bin",
+    ];
+    path.rsplit_once('.')
+        .is_some_and(|(_, ext)| EXTS.contains(&ext.to_ascii_lowercase().as_str()))
+}
+
+/// 本番の [`GitHubFiles`]（認証なし。公開 repo だけ）
+pub(crate) struct GitHubHttp {
+    client: reqwest::Client,
+    api_base: String,
+    raw_base: String,
+}
+
+impl GitHubHttp {
+    pub(crate) fn new() -> Self {
+        Self::with_bases(
+            "https://api.github.com",
+            "https://raw.githubusercontent.com",
+        )
+    }
+
+    pub(crate) fn with_bases(api_base: &str, raw_base: &str) -> Self {
+        let client = reqwest::Client::builder()
+            .user_agent("botcast-worker")
+            .timeout(REQUEST_TIMEOUT)
+            .connect_timeout(Duration::from_secs(5))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("reqwest client");
+        Self {
+            client,
+            api_base: api_base.trim_end_matches('/').to_string(),
+            raw_base: raw_base.trim_end_matches('/').to_string(),
+        }
+    }
+
+    async fn get(&self, url: String, accept: &str) -> anyhow::Result<reqwest::Response> {
+        let res = self
+            .client
+            .get(&url)
+            .header(reqwest::header::ACCEPT, accept)
+            .send()
+            .await
+            .context("Failed to reach GitHub")?;
+        let status = res.status();
+        if !status.is_success() {
+            bail!("GitHub returned {status} (the repo must be public and the ref must exist)");
+        }
+        Ok(res)
+    }
+}
+
+impl Default for GitHubHttp {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// パスの各要素を URL 用に符号化する（`/` は残す）
+fn encode_path(path: &str) -> String {
+    path.split('/')
+        .map(|s| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+#[async_trait]
+impl GitHubFiles for GitHubHttp {
+    async fn resolve(&self, repo: &str, git_ref: &str) -> anyhow::Result<String> {
+        let url = format!(
+            "{}/repos/{repo}/commits/{}",
+            self.api_base,
+            encode_path(git_ref)
+        );
+        let sha = self
+            .get(url, "application/vnd.github.sha")
+            .await?
+            .text()
+            .await?;
+        Ok(sha.trim().to_string())
+    }
+
+    async fn tree(&self, repo: &str, sha: &str) -> anyhow::Result<Vec<TreeEntry>> {
+        #[derive(Deserialize)]
+        struct Tree {
+            tree: Vec<TreeEntry>,
+            #[serde(default)]
+            truncated: bool,
+        }
+        let url = format!("{}/repos/{repo}/git/trees/{sha}?recursive=1", self.api_base);
+        let tree: Tree = self
+            .get(url, "application/vnd.github+json")
+            .await?
+            .json()
+            .await
+            .context("Failed to read the GitHub tree")?;
+        ensure!(!tree.truncated, "the repo is too large to list");
+        Ok(tree.tree)
+    }
+
+    async fn raw(&self, repo: &str, sha: &str, path: &str) -> anyhow::Result<Vec<u8>> {
+        let url = format!("{}/{repo}/{sha}/{}", self.raw_base, encode_path(path));
+        let mut res = self.get(url, "*/*").await?;
+        let mut body = vec![];
+        while let Some(chunk) = res.chunk().await? {
+            body.extend_from_slice(&chunk);
+            ensure!(
+                body.len() <= MAX_FILE_BYTES,
+                "{path} is larger than {MAX_FILE_BYTES} bytes"
+            );
+        }
+        Ok(body)
+    }
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use serde_json::json;
+    use std::sync::Mutex;
+
+    /// 組み込みの skill だけを返す [`SkillLoader`]（GitHub に繋がない）
+    pub(crate) fn builtin_loader() -> PodcastSkills {
+        PodcastSkills {
+            github: Arc::new(FakeGitHub::default()),
+        }
+    }
+
+    #[derive(Default)]
+    pub(crate) struct FakeGitHub {
+        pub files: BTreeMap<String, (String, Vec<u8>)>,
+        pub raws: Mutex<Vec<String>>,
+    }
+
+    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    impl FakeGitHub {
+        fn with(files: &[(&str, &str, &[u8])]) -> Self {
+            Self {
+                files: files
+                    .iter()
+                    .map(|(p, mode, body)| (p.to_string(), (mode.to_string(), body.to_vec())))
+                    .collect(),
+                raws: Mutex::default(),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl GitHubFiles for FakeGitHub {
+        async fn resolve(&self, repo: &str, git_ref: &str) -> anyhow::Result<String> {
+            ensure!(repo == "o/skills" && !self.files.is_empty(), "404");
+            ensure!(git_ref == "HEAD" || git_ref == "v1", "404");
+            Ok(SHA.into())
+        }
+        async fn tree(&self, _: &str, _: &str) -> anyhow::Result<Vec<TreeEntry>> {
+            Ok(self
+                .files
+                .iter()
+                .map(|(path, (mode, body))| TreeEntry {
+                    path: path.clone(),
+                    mode: mode.clone(),
+                    kind: if mode == "160000" { "commit" } else { "blob" }.into(),
+                    size: Some(body.len() as u64),
+                })
+                .collect())
+        }
+        async fn raw(&self, _: &str, sha: &str, path: &str) -> anyhow::Result<Vec<u8>> {
+            assert_eq!(sha, SHA);
+            self.raws.lock().unwrap().push(path.to_string());
+            Ok(self.files[path].1.clone())
+        }
+    }
+
+    fn md(name: &str) -> Vec<u8> {
+        format!("---\nname: {name}\ndescription: {name} の手引き\n---\n{name} の本文\n")
+            .into_bytes()
+    }
+
+    fn podcast(skills: Value) -> Value {
+        json!({ "id": "p", "data": { "title": "t", "skills": skills } })
+    }
 
     #[test]
     fn builtin_skills_parse() {
@@ -32,5 +554,161 @@ mod tests {
             vec!["script-writing", "using-sources"]
         );
         assert!(set.system_prompt().contains("- script-writing: "));
+    }
+
+    #[tokio::test]
+    async fn no_setting_uses_builtin_skills() {
+        let loaded = builtin_loader()
+            .load(&json!({ "id": "p", "data": { "title": "t" } }))
+            .await
+            .unwrap();
+        assert_eq!(loaded.source, "builtin");
+        assert!(loaded.set.names().any(|n| n == "script-writing"));
+    }
+
+    #[tokio::test]
+    async fn inline_skills_replace_builtin_ones() {
+        let items = json!([String::from_utf8(md("talk")).unwrap()]);
+        let loaded = builtin_loader()
+            .load(&podcast(json!({ "source": "inline", "items": items })))
+            .await
+            .unwrap();
+        assert_eq!(loaded.source, "inline");
+        assert_eq!(loaded.set.names().collect::<Vec<_>>(), vec!["talk"]);
+    }
+
+    #[tokio::test]
+    async fn broken_replacements_fail_instead_of_falling_back() {
+        for skills in [
+            json!({ "source": "inline", "items": ["no frontmatter"] }),
+            json!({ "source": "github", "repo": "o/missing" }),
+            json!({ "source": "ftp" }),
+        ] {
+            assert!(builtin_loader().load(&podcast(skills)).await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn github_reads_skills_pinned_to_the_commit() {
+        let gh = FakeGitHub::with(&[
+            ("skills/talk/SKILL.md", "100644", &md("talk")),
+            ("skills/talk/ref/tone.md", "100644", "口調".as_bytes()),
+            ("skills/talk/logo.png", "100644", &[0xff, 0xfe, 0x00]),
+            ("skills/talk/data.dat", "100644", &[0xff, 0xfe, 0x00]),
+            ("skills/talk/secret", "120000", b"/proc/self/environ"),
+            ("skills/talk/vendor", "160000", b""),
+            ("skills/qa/SKILL.md", "100755", &md("qa")),
+            ("README.md", "100644", b"# readme"),
+            ("other/x/SKILL.md", "100644", &md("x")),
+        ]);
+        let (set, sha) = load_github(&gh, "o/skills", Some("v1"), Some("skills/"), None)
+            .await
+            .unwrap();
+        assert_eq!(sha, SHA);
+        assert_eq!(set.names().collect::<Vec<_>>(), vec!["qa", "talk"]);
+        let tools = Arc::new(set).tools();
+        let tone = tools[1]
+            .call(&json!({ "name": "talk", "path": "ref/tone.md" }))
+            .await
+            .unwrap();
+        assert_eq!(tone, "口調");
+        // symlink・submodule・バイナリの拡張子は取りにいかない。UTF-8 でないファイルは読ませない
+        let raws = gh.raws.lock().unwrap().clone();
+        assert!(!raws
+            .iter()
+            .any(|p| p.ends_with("secret") || p.ends_with("vendor")));
+        assert!(tools[1]
+            .call(&json!({ "name": "talk", "path": "logo.png" }))
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn github_rejects_bad_inputs_and_mismatched_names() {
+        let gh = FakeGitHub::with(&[("talk/SKILL.md", "100644", &md("talk"))]);
+        assert!(load_github(&gh, "o/skills", None, None, None).await.is_ok());
+        for (repo, r, path) in [
+            ("-o/skills", None, None),
+            ("o/skills/x", None, None),
+            ("o/skills", Some("-uhelp"), None),
+            ("o/skills", Some("a/../b"), None),
+            ("o/skills", None, Some("../x")),
+            ("o/skills", None, Some("/abs")),
+        ] {
+            assert!(
+                load_github(&gh, repo, r, path, None).await.is_err(),
+                "{repo} {r:?} {path:?}"
+            );
+        }
+        let two = FakeGitHub::with(&[
+            ("talk/SKILL.md", "100644", &md("talk")),
+            ("qa/SKILL.md", "100644", &md("qa")),
+        ]);
+        let only = ["qa".to_string()];
+        let (set, _) = load_github(&two, "o/skills", None, None, Some(&only))
+            .await
+            .unwrap();
+        assert_eq!(set.names().collect::<Vec<_>>(), vec!["qa"]);
+        assert!(two
+            .raws
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|p| !p.starts_with("talk/")));
+        let missing = ["nope".to_string()];
+        assert!(load_github(&two, "o/skills", None, None, Some(&missing))
+            .await
+            .is_err());
+        let wrong = FakeGitHub::with(&[("talk/SKILL.md", "100644", &md("other"))]);
+        assert!(load_github(&wrong, "o/skills", None, None, None)
+            .await
+            .is_err());
+        let symlinked = FakeGitHub::with(&[("talk/SKILL.md", "120000", &md("talk"))]);
+        assert!(load_github(&symlinked, "o/skills", None, None, None)
+            .await
+            .is_err());
+        // 大きすぎる参考資料は飛ばし、大きすぎる SKILL.md は失敗させる
+        let big = vec![b'x'; MAX_FILE_BYTES + 1];
+        let large_ref = FakeGitHub::with(&[
+            ("talk/SKILL.md", "100644", &md("talk")),
+            ("talk/big.md", "100644", &big),
+        ]);
+        let (set, _) = load_github(&large_ref, "o/skills", None, None, None)
+            .await
+            .unwrap();
+        let tools = Arc::new(set).tools();
+        assert!(tools[1]
+            .call(&json!({ "name": "talk", "path": "big.md" }))
+            .await
+            .is_err());
+        assert!(large_ref
+            .raws
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|p| p != "talk/big.md"));
+        let mut huge_md = md("talk");
+        huge_md.extend(vec![b'x'; MAX_FILE_BYTES]);
+        let large_md = FakeGitHub::with(&[("talk/SKILL.md", "100644", &huge_md)]);
+        assert!(load_github(&large_md, "o/skills", None, None, None)
+            .await
+            .is_err());
+    }
+
+    /// 本物の公開 repo（anthropics/skills）を読む
+    #[tokio::test]
+    #[ignore]
+    async fn github_against_real_repo() {
+        let (set, sha) = load_github(
+            &GitHubHttp::new(),
+            "anthropics/skills",
+            None,
+            Some("skills"),
+            Some(&["skill-creator".to_string()]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(sha.len(), 40);
+        assert_eq!(set.names().collect::<Vec<_>>(), vec!["skill-creator"]);
     }
 }

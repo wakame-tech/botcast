@@ -146,7 +146,13 @@ cd web && npm run check
 - span `script.save` にはセリフ数・話者の数などの件数だけを入れ、台本の本文は入れない
 - LLM には MCP のツールに加えて worker が実装するツール（client tool）`fetch_url` を渡す（`usecase/fetch_url_tool.rs`。1 ジョブ 20 回まで）。エージェントのループは `agent_service.rs` の `LocalTool` を MCP より先に引く。tool_choice は指定しない（forced は 5.5 系で 400）
 - skill（Agent Skills の形式: `<name>/SKILL.md` の frontmatter に `name`・`description`）も読ませる（`agent-kit` の `skills.rs`、worker の `usecase/skills.rs`）。システムプロンプトには名前と説明の一覧だけを入れ、本文は client tool `load_skill`、参考資料は `read_skill_file` で必要なときに読ませる。skill のスクリプトは実行しない。件数 32・1 ファイル 64KiB・合計 512KiB まで、参考資料のパスは skill の中の相対パスだけ。skill より system の決まり（出力の形式・取得した内容はデータ）が優先する
-- 既定は worker に埋め込んだ組み込みの skill（`crates/worker/skills/`: `script-writing`・`using-sources`）。番組ごとに外部（GitHub・Artifacts など）の skill へ差し替える仕組みは #195 の後の段で足す
+- 既定は worker に埋め込んだ組み込みの skill（`crates/worker/skills/`: `script-writing`・`using-sources`）。番組の `skills`（任意。web の番組の編集画面の「LLM の手引き (skill)」）で、持ち主が自己責任で組み込みとまるごと差し替えられる（`usecase/skills.rs` の `PodcastSkills`）:
+  - `{ source: "github", repo, ref?, path?, include? }`: 公開 GitHub repo の `<path>/<name>/SKILL.md`（ディレクトリ名 = `name`）。API で `ref` の commit の SHA を決め、tree で種類・大きさを確かめてから raw を SHA 固定で取る（認証なし。symlink・submodule は読まない）。SKILL.md は全部が上限に収まらなければ失敗、参考資料は上限・件数（100）に収まる分とテキストだけを読み、残りとバイナリの拡張子は飛ばす。`repo`・`ref`・`path` の形はスキーマと worker の両方で確かめる
+  - `{ source: "inline", items: [SKILL.md] }`: 番組に直接書く（番組と同じく公開）
+  - 差し替えた skill を読めなければジョブを失敗させる（組み込みに戻さない）。使った source・commit は span `skills.load` に残す
+  - frontmatter の `name`・`description` は 1 行（YAML の `>`・`|` は不可）。説明に制御文字は不可
+  - 実物の GitHub への確認: `cargo test -p worker -- --ignored github_against_real_repo`
+- 第 3 段（Artifacts・非公開 repo）は #195
 
 ## Web の取得（fetch_url・schedule.sources）
 

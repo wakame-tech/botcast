@@ -85,16 +85,25 @@ export default function EditPodcast() {
 		);
 	}
 
-	const handleSubmit = async ({ schedule, ...values }: PodcastEditorValues) => {
+	const handleSubmit = async ({
+		schedule,
+		skills,
+		...values
+	}: PodcastEditorValues) => {
 		setError(null);
-		// data は丸ごと置き換わるため、既存の値を保って更新する。自動生成を保存しないときは消す
-		const { schedule: _old, ...current } = (podcastRecord.data ?? {}) as Record<
-			string,
-			unknown
-		>;
-		const data = schedule
-			? { ...current, ...values, schedule }
-			: { ...current, ...values };
+		// data は丸ごと置き換わるため、既存の値を保って更新する。
+		// 自動生成・skill の差し替えを保存しないときは消す (skill は組み込みに戻る)
+		const {
+			schedule: _oldSchedule,
+			skills: _oldSkills,
+			...current
+		} = (podcastRecord.data ?? {}) as Record<string, unknown>;
+		const data = {
+			...current,
+			...values,
+			...(schedule ? { schedule } : {}),
+			...(skills ? { skills } : {}),
+		};
 		try {
 			await updatePodcast.mutateAsync({
 				params: { path },
