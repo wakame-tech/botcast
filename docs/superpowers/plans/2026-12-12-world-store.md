@@ -1,6 +1,6 @@
 # 世界の保存（段階 1）Implementation Plan
 
-> **改訂（2026-12-12）: 世界のファイルは Cloudflare Artifacts の repo に置く。** Task 1〜6 と Task 8 の前半（`world` コマンド）は実装済み、Task 7（`world-cms`）も実装済みだが worker にはつながない。残りは末尾の「改訂: Artifacts」の Task A1〜A7 で進める（元の Task 9〜12 は A4〜A7 に置き換える）。
+> **改訂（2026-12-12）: 世界のファイルは Cloudflare Artifacts の repo に置く。** Task 1〜6 と Task 8 の前半（`world` コマンド）は実装済み。Task 7（`world-cms`）は実装したが Artifacts に移ったので消した（`world_files` も作らない）。残りは末尾の「改訂: Artifacts」の Task A1〜A7 で進める（元の Task 9〜12 は A4〜A7 に置き換える）。
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 

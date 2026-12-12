@@ -6430,20 +6430,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "world-cms"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "cms-client",
- "reqwest",
- "serde_json",
- "tokio",
- "tracing",
- "world",
-]
-
-[[package]]
 name = "world-fs"
 version = "0.1.0"
 dependencies = [

@@ -96,7 +96,7 @@ cd web && npm run check
 
 ## CMS のコレクション
 
-- voices / podcasts / episodes / scripts / mails / llm_models / user_settings / fetch_allowed_hosts / worlds / world_files のスキーマは `crates/worker/src/usecase/collections.rs` が唯一の情報源。worker の起動時に CMS へ反映する（無ければ作成、差分があれば `PUT /collections` で更新。既存レコードが新スキーマを満たさなければ起動に失敗する）
+- voices / podcasts / episodes / scripts / mails / llm_models / user_settings / fetch_allowed_hosts / worlds のスキーマは `crates/worker/src/usecase/collections.rs` が唯一の情報源。worker の起動時に CMS へ反映する（無ければ作成、差分があれば `PUT /collections` で更新。既存レコードが新スキーマを満たさなければ起動に失敗する）
 - 参照は素のレコード ID で持ち、スキーマの `x-ref`（参照先コレクションの ID）で宣言する（`episodes.podcast_id` / `mails.episode_id` / `podcasts.schedule.script_id`）。コレクション ID は環境ごとに違うので、seed が参照先から順に作って埋め込む
 - データ移行は `deploy/selfhost/migrations/` の SurrealQL を CMS の SurrealDB（namespace = テナント ID）に流す
 
@@ -104,7 +104,7 @@ cd web && npm run check
 
 - 番組の世界（worldline の `chapters/*.pug` の章と `text/*.md` の本文。入れ子は不可）。持ち主と題名は CMS の `worlds`（`{ title }`。`read: owner` / `write: owner`）、ファイルは Cloudflare Artifacts の git repo（1 世界 = 1 repo、版は `main` の commit）。番組は `podcasts.world_id` で指す
 - repo の名前は `worlds` のレコード ID から決める（`usecase/worlds.rs` の `repo_name`: `w-<ID の : を . にしたもの>`）。`worlds` に repo の項目を持たせない・ジョブの引数から受け取らない（API トークンは namespace の全 repo を開けるので、権限の境界は「持ち主として `worlds` を読めたか」だけ。持ち主が書ける項目に置くと他人の repo を指せる）。世界を開く道は `WorldAccess::open_as` だけ
-- 抽象は `crates/world`（`WorldStore`: 作る・読む・版付きで書く。`Linter`: lint。型と trait だけ）。実装は crate を分ける: `world-git`（git の remote に置く。新しい浅い clone に変更を当てて commit し push、断られたら `Conflict`。トークンは argv・URL に入れず `GIT_CONFIG_*` の環境変数で `http.extraHeader` に渡す。commit の作者は固定の bot）、`world-artifacts`（Artifacts の REST で repo を作り、10 分のトークンを出す）、`world-fs`（ディレクトリ = git の作業ツリー。版は中身の SHA-256）、`worldline-runner`（CLI）。`world-cms`（CMS の `world_files` に置く実装）は worker にはつないでいない
+- 抽象は `crates/world`（`WorldStore`: 作る・読む・版付きで書く。`Linter`: lint。型と trait だけ）。実装は crate を分ける: `world-git`（git の remote に置く。新しい浅い clone に変更を当てて commit し push、断られたら `Conflict`。トークンは argv・URL に入れず `GIT_CONFIG_*` の環境変数で `http.extraHeader` に渡す。commit の作者は固定の bot）、`world-artifacts`（Artifacts の REST で repo を作り、10 分のトークンを出す）、`world-fs`（ディレクトリ = git の作業ツリー。版は中身の SHA-256）、`worldline-runner`（CLI）
 - 取り込み・書き出し・lint: `cargo run -p worker --bin world -- import <dir> --title <t> --owner user:xxxx` / `export <world_id> <dir> --owner user:xxxx` / `lint <world_id> --owner user:xxxx`（イメージには `world` として入っている）
 - ジョブ `lintWorld`（queue `interactive`。`{ worldId, changes? }`、`changes` は `{ op: "put", path, body }` / `{ op: "delete", path }`）: 世界を一時ディレクトリに書き出して lint し、`changes` を当てた写しとの指摘の差（worldline の skill と同じ鍵）を `result` の `{ revision, base: { exit, counts }, draft?: { exit, counts, added, resolved, addsViolation } }` に書く。保存しない
 - 台本生成の LLM が MCP で読めるのは `podcasts` / `episodes` / `mails` だけ（`mcp_client.rs` の `LLM_READABLE_COLLECTIONS` と `allow_collections`。`lintWorld` のジョブが章の本文を持つ `jobs` などに届かせない）
