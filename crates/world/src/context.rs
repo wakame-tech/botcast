@@ -18,8 +18,10 @@ use std::collections::BTreeSet;
 pub const MAX_KNOWS: usize = 50;
 /// 出来事の上限
 pub const MAX_EVENTS: usize = 20;
-/// 文脈の JSON の文字数の上限（超えたら古い出来事から削る）
+/// 文脈の JSON の文字数の上限（超えたら古い出来事から削る。それでも超えたら失敗）
 pub const MAX_CONTEXT_CHARS: usize = 12_000;
+/// 1 項目（役割・知っていること・出来事の本文）の文字数の上限
+pub const MAX_ITEM_CHARS: usize = 300;
 
 const TIME_FORMAT: &str = "%Y-%m-%dT%H:%M";
 
@@ -67,6 +69,10 @@ pub enum ContextError {
     AmbiguousState { person: String, t: String },
     #[error("worldline の出力を読めません: {0}")]
     Malformed(String),
+    #[error("時計・世界線・跳躍のある世界（事実の {0}）にはまだ対応していません")]
+    Unsupported(String),
+    #[error("世界の文脈が {0} 文字を超えます（人物の説明や知っていることを短くしてください）")]
+    TooLarge(usize),
 }
 
 fn time(s: &str) -> Option<NaiveDateTime> {
@@ -133,6 +139,10 @@ fn state_at<'a>(
         .iter()
         .position(|e| e["at"].as_str().and_then(time).is_some_and(|at| at > t))
         .unwrap_or(entries.len());
+    // `t` が最初の段（始まりの値。`at` は世界の最初の分）より前なら、始まりの値
+    if end == 0 {
+        return entries.first().map(|e| &e["state"]).ok_or_else(ambiguous);
+    }
     let last_timed = entries[..end]
         .iter()
         .rposition(|e| e["at"].as_str().and_then(time).is_some())
@@ -174,23 +184,31 @@ fn belief(records: &Records, raw: &Value) -> Option<String> {
 
 /// 事実が秘密の概念にかかわるか（効果・前提の値か対象に秘密の概念がある）
 fn touches_secret(records: &Records, fact: &Value) -> bool {
-    let mentions = |v: &Value| -> bool {
-        let mut ids = vec![];
-        for key in ["target", "add", "has", "to", "remove"] {
-            match &v[key] {
-                Value::String(s) => ids.push(s.clone()),
-                Value::Array(items) => {
-                    ids.extend(items.iter().filter_map(|i| i.as_str().map(str::to_string)))
-                }
-                _ => {}
-            }
+    // 鍵の名前に頼らず、効果・前提の中の文字列をみな秘密の id と比べる
+    fn mentions(records: &Records, v: &Value) -> bool {
+        match v {
+            Value::String(s) => records.is_secret(s),
+            Value::Array(items) => items.iter().any(|i| mentions(records, i)),
+            Value::Object(map) => map.values().any(|i| mentions(records, i)),
+            _ => false,
         }
-        ids.iter().any(|id| records.is_secret(id))
-    };
+    }
     ["effects", "requires", "end_effects"]
         .iter()
-        .flat_map(|k| fact[*k].as_array().into_iter().flatten())
-        .any(mentions)
+        .any(|k| mentions(records, &fact[*k]))
+}
+
+/// 時計・世界線・跳躍のある世界は、事実の時刻 `t` を配信の時刻と比べてよいか決めていないので、まだ扱わない
+const UNSUPPORTED_FACT_KEYS: [&str; 4] = ["clock", "worldline", "branch", "jump"];
+
+/// 文の長さを切る（1 項目が文脈を占めないように）
+fn clip(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max).collect();
+    out.push('…');
+    out
 }
 
 /// 配役の人物 `people`（配役の別名 = 人物の id）について、時刻 `t`（世界の現地時刻）の文脈を組む
@@ -213,6 +231,13 @@ pub fn build_context(
         return Err(ContextError::NotAPerson(missing));
     }
     let facts = snapshot["facts"].as_array().cloned().unwrap_or_default();
+    if let Some(key) = facts.iter().find_map(|f| {
+        UNSUPPORTED_FACT_KEYS
+            .into_iter()
+            .find(|k| f.get(*k).is_some_and(|v| !v.is_null()))
+    }) {
+        return Err(ContextError::Unsupported(key.to_string()));
+    }
     let fact_body = |id: &str| -> Option<String> {
         facts
             .iter()
@@ -243,7 +268,7 @@ pub fn build_context(
             };
             if let Some(text) = text {
                 if knows.len() < MAX_KNOWS {
-                    knows.push(text);
+                    knows.push(clip(&text, MAX_ITEM_CHARS));
                 }
             }
         }
@@ -251,7 +276,7 @@ pub fn build_context(
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|b| belief(&records, b))
+            .filter_map(|b| belief(&records, b).map(|b| clip(&b, MAX_ITEM_CHARS)))
             .take(MAX_KNOWS)
             .collect();
         let mut rest = Map::new();
@@ -270,7 +295,7 @@ pub fn build_context(
             id: person.clone(),
             name: record["name"].as_str().unwrap_or(person).to_string(),
             short: record["short"].as_str().map(str::to_string),
-            role: record["role"].as_str().map(str::to_string),
+            role: record["role"].as_str().map(|r| clip(r, MAX_ITEM_CHARS)),
             knows,
             believes,
             state: rest,
@@ -303,7 +328,7 @@ pub fn build_context(
                         .iter()
                         .filter_map(|w| records.name(w).flatten())
                         .collect(),
-                    body: f["body"].as_str().unwrap_or_default().to_string(),
+                    body: clip(f["body"].as_str().unwrap_or_default(), MAX_ITEM_CHARS),
                 },
             ))
         })
@@ -322,6 +347,13 @@ pub fn build_context(
             > MAX_CONTEXT_CHARS
     {
         context.recent_events.remove(0);
+    }
+    if serde_json::to_string(&context)
+        .map(|s| s.chars().count())
+        .unwrap_or(0)
+        > MAX_CONTEXT_CHARS
+    {
+        return Err(ContextError::TooLarge(MAX_CONTEXT_CHARS));
     }
     Ok(context)
 }
@@ -427,6 +459,65 @@ mod tests {
             state_at("p", &entries, at("2026-03-01T00:00")).unwrap()["knows"],
             serde_json::json!(["a", "b"])
         );
+    }
+
+    #[test]
+    fn before_the_first_change_is_the_starting_value() {
+        let entries: Vec<Value> = serde_json::from_value(serde_json::json!([
+            { "at": "2026-12-05T00:00", "state": { "knows": ["a"] } },
+            { "at": "2026-12-06T00:00", "state": { "knows": ["a", "b"] } }
+        ]))
+        .unwrap();
+        assert_eq!(
+            state_at("p", &entries, at("2026-01-01T00:00")).unwrap()["knows"],
+            serde_json::json!(["a"])
+        );
+    }
+
+    #[test]
+    fn worlds_with_clocks_are_not_supported_yet() {
+        let (lint, mut snap) = fixture();
+        snap["facts"][0]["clock"] = Value::from("ardia");
+        assert_eq!(
+            build_context(&lint, &snap, &cast(), at("2026-12-12T21:00")).unwrap_err(),
+            ContextError::Unsupported("clock".into())
+        );
+    }
+
+    #[test]
+    fn long_items_are_clipped_and_oversized_context_fails() {
+        let (lint, mut snap) = fixture();
+        snap["records"]["mio"]["role"] = Value::from("あ".repeat(1000));
+        let c = build_context(&lint, &snap, &cast(), at("2026-12-12T21:00")).unwrap();
+        assert_eq!(
+            c.characters[0].role.as_ref().unwrap().chars().count(),
+            MAX_ITEM_CHARS + 1
+        );
+
+        // 知っていることが多すぎて、出来事を削っても上限を超える
+        let mut lint = lint;
+        let ids: Vec<String> = (0..60).map(|i| format!("n-{i}")).collect();
+        for id in &ids {
+            snap["records"][id] = serde_json::json!({ "kind": "notion", "name": "い".repeat(400) });
+        }
+        lint["states"]["mio"][0]["state"]["knows"] = serde_json::json!(ids);
+        lint["states"]["ren"][0]["state"]["knows"] = serde_json::json!(ids);
+        lint["states"]["mio"] = serde_json::json!([lint["states"]["mio"][0]]);
+        assert_eq!(
+            build_context(&lint, &snap, &cast(), at("2026-12-12T21:00")).unwrap_err(),
+            ContextError::TooLarge(MAX_CONTEXT_CHARS)
+        );
+    }
+
+    #[test]
+    fn facts_mentioning_a_secret_anywhere_in_effects_are_left_out() {
+        let (lint, mut snap) = fixture();
+        snap["facts"][0]["effects"] = serde_json::json!([{ "target": "mio", "path": "x", "value": { "nested": ["n-ending"] } }]);
+        let c = build_context(&lint, &snap, &cast(), at("2026-12-12T21:00")).unwrap();
+        assert!(c
+            .recent_events
+            .iter()
+            .all(|e| e.body != "澪と蓮が第1回を配信する"));
     }
 
     #[test]
