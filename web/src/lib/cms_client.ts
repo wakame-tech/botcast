@@ -50,6 +50,28 @@ export function recordToFetchAllowedHost(record: CmsRecord): FetchAllowedHost {
 	};
 }
 
+/** 台本生成の LLM に読ませる skill の読み込み元 (worker の `SkillSource`) */
+export type SkillSource =
+	| { source: "builtin" }
+	| {
+			source: "github";
+			repo: string;
+			ref?: string;
+			path?: string;
+			include?: string[];
+			/** 本文を最初から LLM に渡す (読み飛ばされては困る方針など) */
+			always?: boolean;
+	  };
+
+/**
+ * 番組の skill: 読み込み元のリスト (上から重ね、同じ名前は下が優先)。
+ * 無ければ組み込みだけ (`[{ source: "builtin" }]`)、空なら skill を使わない
+ */
+export type PodcastSkills = SkillSource[];
+
+/** 組み込みの skill (worker の `crates/worker/skills/`) */
+export const BUILTIN_SKILL_NAMES = ["script-writing", "using-sources"];
+
 /** 配役: 台本の `speaker` に書く別名 → 声 (voices) の slug */
 export type Cast = Record<string, string>;
 
@@ -62,6 +84,7 @@ export interface Podcast {
 	owner_id: string | null;
 	schedule?: PodcastSchedule;
 	cast: Cast;
+	skills?: PodcastSkills;
 }
 
 /** CMS に保存したファイルのフィールド (`/images/{field}` のアップロードで CMS が書き込む) */
@@ -193,6 +216,7 @@ export function recordToPodcast(record: CmsRecord): Podcast {
 		owner_id: record.owner_id,
 		schedule: d.schedule as PodcastSchedule | undefined,
 		cast: (d.cast as Cast | undefined) ?? {},
+		skills: d.skills as PodcastSkills | undefined,
 	};
 }
 

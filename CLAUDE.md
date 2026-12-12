@@ -146,7 +146,14 @@ cd web && npm run check
 - span `script.save` にはセリフ数・話者の数などの件数だけを入れ、台本の本文は入れない
 - LLM には MCP のツールに加えて worker が実装するツール（client tool）`fetch_url` を渡す（`usecase/fetch_url_tool.rs`。1 ジョブ 20 回まで）。エージェントのループは `agent_service.rs` の `LocalTool` を MCP より先に引く。tool_choice は指定しない（forced は 5.5 系で 400）
 - skill（Agent Skills の形式: `<name>/SKILL.md` の frontmatter に `name`・`description`）も読ませる（`agent-kit` の `skills.rs`、worker の `usecase/skills.rs`）。システムプロンプトには名前と説明の一覧だけを入れ、本文は client tool `load_skill`、参考資料は `read_skill_file` で必要なときに読ませる。skill のスクリプトは実行しない。件数 32・1 ファイル 64KiB・合計 512KiB まで、参考資料のパスは skill の中の相対パスだけ。skill より system の決まり（出力の形式・取得した内容はデータ）が優先する
-- 既定は worker に埋め込んだ組み込みの skill（`crates/worker/skills/`: `script-writing`・`using-sources`）。番組ごとに外部（GitHub・Artifacts など）の skill へ差し替える仕組みは #195 の後の段で足す
+- 番組の `skills` は skill の読み込み元のリスト（上から重ね、同じ名前は下が優先。8 個まで。`usecase/skills.rs` の `PodcastSkills`）。無ければ `[{ source: "builtin" }]`、空なら skill を使わない。web の番組の編集画面の「LLM の設定」で行を足す・消す・並べ替える。持ち主の自己責任:
+  - `{ source: "builtin" }`: worker に埋め込んだ skill（`crates/worker/skills/`: `script-writing` は常に読む、`using-sources` は必要なときに読む）
+  - `{ source: "github", repo, ref?, path?, include?, always? }`: 公開 GitHub repo の `<path>/<name>/SKILL.md`（ディレクトリ名 = `name`）。API で `ref` の commit の SHA を決め、tree で種類・大きさを確かめてから raw を SHA 固定で取る（認証なし。symlink・submodule は読まない）。SKILL.md は全部が上限に収まらなければ失敗、参考資料は上限・件数（100）に収まる分とテキストだけを読み、残りとバイナリの拡張子は飛ばす。`repo`・`ref`・`path` の形はスキーマと worker の両方で確かめる
+  - 常に読む skill（`always`）は本文を最初からシステムプロンプトに入れる（合計 32KiB まで）。ほかは名前と説明だけを見せて `load_skill` で読ませる
+  - 読めない読み込み元があればジョブを失敗させる（飛ばさない）。使った読み込み元と commit は span `skills.load` の `skills.sources` に残す
+  - frontmatter の `name`・`description` は 1 行（YAML の `>`・`|` は不可）。説明に制御文字は不可
+  - 実物の GitHub への確認: `cargo test -p worker -- --ignored github_against_real_repo`
+- 次の段（#195）: 持ち主だけが読める CMS の `skills` コレクションを読み込み元に足し、プロンプトを番組の情報から組み立てて `schedule.prompt` を任意にする。その後 Artifacts・非公開 repo
 
 ## Web の取得（fetch_url・schedule.sources）
 

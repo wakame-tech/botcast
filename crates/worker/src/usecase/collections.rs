@@ -8,6 +8,9 @@ use super::cms_client::{CmsClient, ListQuery};
 use super::episode_generation::MAX_SOURCES;
 use super::llm_models::{LLM_MODELS, USER_SETTINGS};
 use super::safe_fetch::FETCH_ALLOWED_HOSTS;
+use super::skills::{
+    GITHUB_REF_PATTERN, GITHUB_REPO_PATTERN, MAX_SKILLS, MAX_SKILL_SOURCES, SKILLS_PATH_PATTERN,
+};
 use serde_json::{json, Value};
 
 /// 定期実行の LLM モードの指示（`schedule.prompt`）の長さの上限
@@ -214,6 +217,48 @@ pub(crate) fn fetch_allowed_hosts_schema() -> Value {
     })
 }
 
+/// 番組の `skills`: skill の読み込み元のリスト（上から重ね、同じ名前は下が優先。`usecase/skills.rs`）
+fn skills_schema() -> Value {
+    json!({
+        "type": "array",
+        "maxItems": MAX_SKILL_SOURCES,
+        "items": {
+            "type": "object",
+            "properties": {
+                "source": { "enum": ["builtin", "github"] },
+                "repo": { "type": "string", "pattern": GITHUB_REPO_PATTERN },
+                "ref": { "type": "string", "pattern": GITHUB_REF_PATTERN },
+                "path": { "type": "string", "pattern": SKILLS_PATH_PATTERN },
+                "include": {
+                    "type": "array",
+                    "items": { "type": "string", "pattern": "^[a-z0-9-]{1,64}$" },
+                    "minItems": 1,
+                    "maxItems": MAX_SKILLS
+                },
+                "always": { "type": "boolean" }
+            },
+            "required": ["source"],
+            "anyOf": [
+                {
+                    "properties": { "source": { "const": "builtin" } },
+                    "not": { "anyOf": [
+                        { "required": ["repo"] },
+                        { "required": ["ref"] },
+                        { "required": ["path"] },
+                        { "required": ["include"] },
+                        { "required": ["always"] }
+                    ] }
+                },
+                {
+                    "properties": { "source": { "const": "github" } },
+                    "required": ["repo"]
+                }
+            ],
+            "additionalProperties": false
+        }
+    })
+}
+
 pub(crate) fn podcasts_schema(scripts_id: &str, worlds_id: &str) -> Value {
     json!({
         "type": "object",
@@ -258,6 +303,8 @@ pub(crate) fn podcasts_schema(scripts_id: &str, worlds_id: &str) -> Value {
             // 数字だけの別名は旧形式の speaker（VOICEVOX のスタイル ID）と紛らわしいので禁止する
             // 番組の世界（worldline。任意）
             "world_id": { "type": "string", "x-ref": worlds_id },
+            // 台本生成の LLM に読ませる skill の差し替え（任意。無ければ worker の組み込み）
+            "skills": skills_schema(),
             "cast": {
                 "type": "object",
                 "propertyNames": { "minLength": 1, "not": { "pattern": "^[0-9]+$" } },
@@ -788,6 +835,31 @@ mod tests {
     fn podcasts_can_point_to_a_world() {
         let s = podcasts_schema("s1", "w1");
         assert_eq!(s["properties"]["world_id"]["x-ref"], "w1");
+    }
+
+    #[test]
+    fn podcasts_accept_skill_sources() {
+        let s = podcasts_schema("s1", "w1");
+        let ok = |skills: Value| valid(&s, json!({ "title": "t", "icon": "🎙️", "skills": skills }));
+        assert!(valid(&s, json!({ "title": "t", "icon": "🎙️" })));
+        assert!(ok(json!([])));
+        assert!(ok(json!([{ "source": "builtin" }])));
+        assert!(ok(json!([
+            { "source": "builtin" },
+            { "source": "github", "repo": "o/skills", "ref": "v1.0", "path": "skills/botcast", "include": ["talk"], "always": true }
+        ])));
+        for bad in [
+            json!({ "source": "builtin" }),
+            json!([{ "source": "github" }]),
+            json!([{ "source": "github", "repo": "-o/skills" }]),
+            json!([{ "source": "github", "repo": "o/skills", "ref": "-uhelp" }]),
+            json!([{ "source": "github", "repo": "o/skills", "path": "/etc" }]),
+            json!([{ "source": "builtin", "always": true }]),
+            json!([{ "source": "inline", "items": ["x"] }]),
+            json!(vec![json!({ "source": "builtin" }); MAX_SKILL_SOURCES + 1]),
+        ] {
+            assert!(!ok(bad.clone()), "{bad}");
+        }
     }
 
     #[test]

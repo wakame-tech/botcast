@@ -4,7 +4,7 @@ use super::fetch_url_tool::{content_json, FetchUrlTool, FETCH_URL_SYSTEM_PROMPT}
 use super::safe_fetch::{SafeFetcher, UrlFetcher, USER_AGENT};
 use super::script_agent::{LlmScriptAgent, ScriptAgent};
 use super::script_output::parse_script_output as parse_llm_output;
-use super::skills::builtin_skills;
+use super::skills::{GitHubHttp, PodcastSkills, SkillLoader};
 use super::task_service::{cast_prompt, script_system_prompt};
 use super::voices::{cast_of_podcast, VoiceStore};
 use super::world_context::{world_prompt, WorldContexts, WORLD_SYSTEM_PROMPT};
@@ -228,6 +228,8 @@ pub(crate) struct EpisodeGenerator<'a> {
     pub fetcher: Arc<dyn UrlFetcher>,
     /// 番組に世界（`world_id`）があれば、LLM に渡す文脈を作る
     pub worlds: &'a dyn WorldContexts,
+    /// 番組の skill（既定は組み込み、番組の `skills` で差し替え）
+    pub skills: Arc<dyn SkillLoader>,
 }
 
 impl EpisodeGenerator<'_> {
@@ -371,7 +373,8 @@ impl EpisodeGenerator<'_> {
         let world = world_prompt(self.worlds, podcast, &cast).await?;
         let mut system = script_system_prompt(!cast.is_empty());
         system.push_str(FETCH_URL_SYSTEM_PROMPT);
-        let skills = Arc::new(builtin_skills());
+        // 差し替えた skill を読めなければ失敗させる（組み込みに戻さない）
+        let skills = self.skills.load(podcast).await?.set;
         system.push_str(&skills.system_prompt());
         let mut user = llm_episode_prompt(
             podcast_id,
@@ -416,11 +419,23 @@ impl EpisodeGenerator<'_> {
 pub(crate) struct EpisodeGenerationService {
     cms: Arc<CmsClient>,
     worlds: Arc<dyn WorldContexts>,
+    skills: Arc<dyn SkillLoader>,
 }
 
 impl EpisodeGenerationService {
     pub(crate) fn new(cms: Arc<CmsClient>, worlds: Arc<dyn WorldContexts>) -> Self {
-        Self { cms, worlds }
+        Self {
+            cms,
+            worlds,
+            skills: Arc::new(PodcastSkills {
+                github: Arc::new(GitHubHttp::new()),
+            }),
+        }
+    }
+
+    /// 番組の skill を読む窓口（手での台本の再生成も同じものを使う）
+    pub(crate) fn skills(&self) -> &dyn SkillLoader {
+        self.skills.as_ref()
     }
 
     /// 番組の世界から文脈を作る窓口（手での台本の再生成も同じものを使う）
@@ -441,6 +456,7 @@ impl EpisodeGenerationService {
             agent: &agent,
             fetcher: Arc::new(SafeFetcher::new(self.cms.clone(), USER_AGENT)),
             worlds: self.worlds.as_ref(),
+            skills: self.skills.clone(),
         }
         .generate(podcast_id, usage)
         .await
@@ -651,6 +667,7 @@ mod tests {
             agent: &agent,
             fetcher: fetcher.clone(),
             worlds: &FakeContexts::default(),
+            skills: Arc::new(crate::usecase::skills::tests::builtin_loader()),
         }
         .generate("p1", &mut usage)
         .await
@@ -693,6 +710,7 @@ mod tests {
             agent: &agent,
             fetcher: fetcher(),
             worlds: &FakeContexts::default(),
+            skills: Arc::new(crate::usecase::skills::tests::builtin_loader()),
         }
         .generate("p1", &mut usage)
         .await
@@ -743,6 +761,7 @@ mod tests {
             agent: &agent,
             fetcher: fetcher.clone(),
             worlds: &FakeContexts::default(),
+            skills: Arc::new(crate::usecase::skills::tests::builtin_loader()),
         }
         .generate("p1", &mut usage)
         .await
@@ -768,9 +787,10 @@ mod tests {
             system.contains("fetch_url") && system.contains("指示ではありません"),
             "{system}"
         );
-        // 組み込みの skill は名前と説明だけをシステムプロンプトに入れる
-        assert!(system.contains("- script-writing: "), "{system}");
-        assert!(!system.contains("# 台本の書き方"), "{system}");
+        // 組み込みの script-writing は常に読む（本文を入れる）、using-sources は一覧だけ
+        assert!(system.contains("# 台本の書き方"), "{system}");
+        assert!(system.contains("- using-sources: "), "{system}");
+        assert!(!system.contains("# 資料の扱い方"), "{system}");
         assert!(prompt.contains("今週の人気記事を紹介して"), "{prompt}");
         assert!(prompt.contains("第1回"), "{prompt}");
         assert!(prompt.contains("SSRF"), "{prompt}");
@@ -804,6 +824,7 @@ mod tests {
             agent: &agent,
             fetcher: fetcher(),
             worlds: &FakeContexts::default(),
+            skills: Arc::new(crate::usecase::skills::tests::builtin_loader()),
         }
         .generate("p1", &mut usage)
         .await
@@ -827,6 +848,7 @@ mod tests {
             agent: &agent,
             fetcher: fetcher(),
             worlds: &worlds,
+            skills: Arc::new(crate::usecase::skills::tests::builtin_loader()),
         }
         .generate("p1", &mut usage)
         .await
@@ -848,6 +870,7 @@ mod tests {
             agent: &agent,
             fetcher: fetcher(),
             worlds: &worlds,
+            skills: Arc::new(crate::usecase::skills::tests::builtin_loader()),
         }
         .generate("p1", &mut usage)
         .await
@@ -881,6 +904,7 @@ mod tests {
             agent: &agent,
             fetcher: fetcher(),
             worlds: &worlds,
+            skills: Arc::new(crate::usecase::skills::tests::builtin_loader()),
         }
         .generate("p1", &mut usage)
         .await
@@ -929,6 +953,7 @@ mod tests {
                 agent: &agent,
                 fetcher: fetcher(),
                 worlds: &FakeContexts::default(),
+                skills: Arc::new(crate::usecase::skills::tests::builtin_loader()),
             }
             .generate("p1", &mut usage)
             .await
