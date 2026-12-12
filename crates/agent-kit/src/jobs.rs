@@ -8,6 +8,7 @@
 //! - 認可は [`JobHandler::authorize`]（必須）で、実行の前に必ず呼ぶ。持ち主（`owner_id`）の無いジョブは実行しない
 //! - `queue` ごとに [`JobRunner`] を分け、枠（同時実行数）を分ける（対話的な処理を長いジョブで待たせない）
 //! - ハンドラーがジョブのレコードに上げたファイル（`output_*`）は、終了時の書き戻しで消さない
+//! - 種類ごとのタイムアウト（[`JobHandler::timeout`]）を過ぎたら実行を打ち切って `failed` にする
 //!
 //! アプリ固有のもの（置き場の実装・ジョブの種類・持ち主の確かめ方）はアプリ側に置く。
 
@@ -31,6 +32,10 @@ pub const QUEUED_PAGE: u32 = 20;
 pub const DEFAULT_QUEUE: &str = "default";
 /// ハンドラーがジョブのレコードに上げるファイルのフィールド名の接頭辞（`output_0` など）
 pub const OUTPUT_PREFIX: &str = "output_";
+/// [`JobHandler::timeout`] の既定
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(3600);
+/// 終わったときの書き戻しの前にレコードを読み直す回数
+const REREAD_ATTEMPTS: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -283,6 +288,10 @@ pub trait JobHandler: Send + Sync {
     async fn authorize(&self, job: &JobRecord) -> Result<(), String>;
     /// 実行する。`out` に結果・トークン数を入れる（失敗しても入れてよい）
     async fn run(&self, job: &JobRecord, out: &mut JobOutput) -> Result<(), String>;
+    /// これを過ぎたら実行を打ち切って `failed` にする（既定 [`DEFAULT_TIMEOUT`]）
+    fn timeout(&self) -> Duration {
+        DEFAULT_TIMEOUT
+    }
 }
 
 /// 1 つの `queue` のジョブを取って実行する
@@ -479,10 +488,19 @@ impl JobRunner {
             span.set_parent(parent);
         }
         let mut out = JobOutput::default();
-        let result = self
-            .authorize_and_run(&job, &mut out)
+        let timeout = self
+            .handlers
+            .get(job.data.kind())
+            .map_or(DEFAULT_TIMEOUT, |h| h.timeout());
+        let result = tokio::time::timeout(timeout, self.authorize_and_run(&job, &mut out))
             .instrument(span.clone())
-            .await;
+            .await
+            .unwrap_or_else(|_| {
+                Err(format!(
+                    "時間内に終わりませんでした（{} 秒）",
+                    timeout.as_secs()
+                ))
+            });
         match &result {
             Ok(()) => {
                 span.record("otel.status_code", "OK");
@@ -495,10 +513,31 @@ impl JobRunner {
         let trace_id = trace_context::traceparent(&span).and_then(|tp| trace_id_of(&tp));
         // 実行中にハンドラーが上げたファイル（`output_*`）は置き場のレコードにしか無いので、読み直して残す
         let mut data = job.data.finished(&result, out, trace_id, now());
-        match self.store.get(&job.id).await {
-            Ok(Some(current)) => data.outputs = current.data.outputs,
-            Ok(None) => {}
-            Err(e) => tracing::warn!(job.id = %job.id, "failed to re-read job: {e:#}"),
+        // 読み直せないまま書くとファイルの情報が消え、ファイルだけが残るので、そのときは書かない
+        // （ジョブは `running` のまま残り、次に worker を起動したときに `failed` になる）
+        let mut current = None;
+        for attempt in 1..=REREAD_ATTEMPTS {
+            match self.store.get(&job.id).await {
+                Ok(record) => {
+                    current = Some(record);
+                    break;
+                }
+                Err(e) => {
+                    tracing::warn!(job.id = %job.id, attempt, "failed to re-read job: {e:#}");
+                    if attempt < REREAD_ATTEMPTS {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                }
+            }
+        }
+        match current {
+            Some(Some(current)) => data.outputs = current.data.outputs,
+            // 消された（持ち主が消した）ジョブには書かない
+            Some(None) => return,
+            None => {
+                tracing::error!(job.id = %job.id, "could not re-read job; leaving it running");
+                return;
+            }
         }
         if let Err(e) = self.store.update(&job.id, &data).await {
             tracing::error!(job.id = %job.id, "failed to record job result: {e:#}");
@@ -530,6 +569,8 @@ mod tests {
     struct FakeStore {
         records: Mutex<Vec<Value>>,
         deleted: Mutex<Vec<(String, Vec<String>)>>,
+        /// `get` を失敗させる（読み直せない場合）
+        get_fails: std::sync::atomic::AtomicBool,
     }
 
     impl FakeStore {
@@ -570,6 +611,9 @@ mod tests {
                 .collect())
         }
         async fn get(&self, id: &str) -> anyhow::Result<Option<JobRecord>> {
+            if self.get_fails.load(std::sync::atomic::Ordering::SeqCst) {
+                anyhow::bail!("CMS is down");
+            }
             Ok(self
                 .records
                 .lock()
@@ -619,6 +663,9 @@ mod tests {
         ran: Mutex<Vec<String>>,
         fail: bool,
         store: Option<Arc<FakeStore>>,
+        /// 実行にかかる時間
+        delay: Duration,
+        timeout: Duration,
     }
 
     impl FakeHandler {
@@ -628,6 +675,8 @@ mod tests {
                 ran: Mutex::default(),
                 fail: false,
                 store: None,
+                delay: Duration::ZERO,
+                timeout: DEFAULT_TIMEOUT,
             }
         }
     }
@@ -643,6 +692,7 @@ mod tests {
         }
         async fn run(&self, job: &JobRecord, out: &mut JobOutput) -> Result<(), String> {
             self.ran.lock().unwrap().push(job.id.clone());
+            tokio::time::sleep(self.delay).await;
             if let Some(store) = &self.store {
                 store.upload(&job.id, "output_0");
             }
@@ -655,6 +705,9 @@ mod tests {
                 return Err("boom".to_string());
             }
             Ok(())
+        }
+        fn timeout(&self) -> Duration {
+            self.timeout
         }
     }
 
@@ -853,6 +906,65 @@ mod tests {
         assert_eq!(runner.fail_interrupted().await.unwrap(), 1);
         assert_eq!(store.job("mine").data.status, JobStatus::Failed);
         assert_eq!(store.job("other").data.status, JobStatus::Running);
+    }
+
+    #[tokio::test]
+    async fn times_out_long_running_job() {
+        let store = FakeStore::with(vec![record(
+            "slow",
+            Some("user:a"),
+            "work",
+            "queued",
+            "default",
+        )]);
+        let handler = Arc::new(FakeHandler {
+            delay: Duration::from_secs(5),
+            timeout: Duration::from_millis(50),
+            ..FakeHandler::new("user:a")
+        });
+        let runner = runner(store.clone(), handler, DEFAULT_QUEUE);
+
+        runner.clone().poll_once().await.unwrap();
+        wait_until_idle(&runner).await;
+        let done = store.job("slow");
+        assert_eq!(done.data.status, JobStatus::Failed);
+        assert!(done
+            .data
+            .error
+            .unwrap()
+            .contains("時間内に終わりませんでした"));
+    }
+
+    #[tokio::test]
+    async fn leaves_job_running_when_it_cannot_be_reread() {
+        let store = FakeStore::with(vec![record(
+            "j1",
+            Some("user:a"),
+            "work",
+            "queued",
+            "default",
+        )]);
+        let handler = Arc::new(FakeHandler {
+            store: Some(store.clone()),
+            ..FakeHandler::new("user:a")
+        });
+        let runner = runner(store.clone(), handler, DEFAULT_QUEUE);
+
+        runner.clone().poll_once().await.unwrap();
+        // 実行が終わる前に、読み直しが失敗するようにする
+        store
+            .get_fails
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        for _ in 0..500 {
+            if runner.available() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // 上げたファイルの情報を消して書かず、起動時の後始末に任せる
+        let job = store.job("j1");
+        assert_eq!(job.data.status, JobStatus::Running);
+        assert!(job.data.outputs.contains_key("output_0"));
     }
 
     #[tokio::test]

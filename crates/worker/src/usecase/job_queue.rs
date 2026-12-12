@@ -37,6 +37,10 @@ pub(crate) const INTERACTIVE_QUEUE: &str = "interactive";
 const DEFAULT_CONCURRENCY: usize = 2;
 /// 試聴のジョブ（と wav）を残す時間
 const PREVIEW_RETENTION: Duration = Duration::from_secs(3600);
+/// 番組・エピソードのジョブのタイムアウト（LLM と音声の合成で長くかかる）
+const TASK_TIMEOUT: Duration = Duration::from_secs(2 * 3600);
+/// 試聴のジョブのタイムアウト（合成を打ち切る [`super::voice_preview::PREVIEW_TIMEOUT`] より少し長く）
+const PREVIEW_JOB_TIMEOUT: Duration = Duration::from_secs(300);
 /// 声の試聴のジョブの種類
 pub(crate) const PREVIEW_VOICE: &str = "previewVoice";
 
@@ -273,6 +277,10 @@ impl JobHandler for TaskHandler {
             // context の連鎖まで含めてジョブのメッセージ・span に残す
             .map_err(|Error::Other(e)| format!("{e:#}"))
     }
+
+    fn timeout(&self) -> Duration {
+        TASK_TIMEOUT
+    }
 }
 
 /// ジョブのレコードにファイルを上げる窓口。テストで差し替える
@@ -381,6 +389,10 @@ impl JobHandler for PreviewVoiceHandler {
             "takes": takes,
         }));
         Ok(())
+    }
+
+    fn timeout(&self) -> Duration {
+        PREVIEW_JOB_TIMEOUT
     }
 }
 

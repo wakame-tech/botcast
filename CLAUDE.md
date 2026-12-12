@@ -71,6 +71,8 @@ cd web && npm run check
 - ハンドラーが実行中に上げたファイル（`output_*`）は、終了時の書き戻しの前にレコードを読み直して残す（CMS の更新は `data` を丸ごと置き換えるため）
 - 実行の前に、対象（エピソードならその番組・番組）の `owner_id` がジョブの `owner_id` と同じことを確かめる。違う・対象が無い・`args` が解釈できなければ実行せず `failed`（LLM は番組の持ち主の API キーで呼ぶので、他人の番組のジョブを実行しない）。クライアントが書いた `usage` などの結果の項目は取るときに消す（形が違う項目は無いものとして読み、ジョブを読み飛ばさない）
 - 結果: `succeeded` / `failed`・`error`・`usage`（LLM のトークン数の合計。失敗したジョブの分も）・`trace_id`・`finished_at` を書き戻す。`GET /jobs` は呼び出し元のジョブを新しい順に 100 件
+- 種類ごとのタイムアウト（`JobHandler::timeout`）: 番組・エピソードは 2 時間、試聴は 5 分。過ぎたら実行を打ち切って `failed`
+- 終わったときにレコードを読み直せなければ結果を書かない（上げたファイルの情報を消さない）。ジョブは `running` のまま残り、次の起動時に `failed` になる
 - 起動時、自分（`WORKER_ID`、既定 `botcast-worker`）が `running` のまま残したジョブは `failed` にする（エピソードの生成は冪等でなく、やり直すと持ち主の API キーを二重に使うので、自動では再試行しない）
 - 実物の CMS への結合テスト: `CMS_URL=... CMS_TENANT=... API_KEY=...（service） CMS_TEST_OWNER=user:xxxx cargo test -p worker -- --ignored jobs_against_cms`（コレクションを seed する。手元では SurrealDB（`memory`）と botcast-cms の api を立て、`api tenant create <id> --admin <uid> --service-key worker` で作ったテナントに当てる）
 
