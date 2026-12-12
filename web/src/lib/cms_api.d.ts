@@ -405,6 +405,45 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/t/{tenantId}/records/{collectionId}/{recordId}/images/{fieldName}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Commit a file uploaded to the URL from `createImageUploadUrl`: checks that it is there, within the size
+         *     limit and of the given type, then sets the field like `uploadImage` does. Fails with 400 otherwise
+         *     (an invalid file is removed). */
+        post: operations["RecordApi_completeImageUpload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/t/{tenantId}/records/{collectionId}/{recordId}/images/{fieldName}/upload-url": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description A short-lived presigned URL to upload a file straight to the object storage, without Base64 or the
+         *     request body limit. Same write access as `uploadImage`. PUT the bytes to the URL with the same
+         *     `Content-Type`, then call `completeImageUpload`. Fails with 501 when the file storage cannot sign
+         *     URLs (`FILE_STORAGE=local`); use `uploadImage` then. */
+        post: operations["RecordApi_createImageUploadUrl"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/t/{tenantId}/records/{collectionId}/{recordId}/images/{fieldName}/url": {
         parameters: {
             query?: never;
@@ -652,6 +691,14 @@ export interface components {
             /** @description If set, only users having one of these roles (or an API key whose user has the `service` role) can create, update or delete records. ANDed with `write` */
             write_roles?: string[];
         };
+        /** @description Commit a file uploaded with `createImageUploadUrl`. */
+        CompleteImageUploadRequest: {
+            /**
+             * @description MIME type the file was uploaded with
+             * @enum {string}
+             */
+            content_type: "image/png" | "image/jpeg" | "image/webp" | "image/gif" | "audio/mpeg" | "audio/wav" | "text/plain";
+        };
         CopyRecordRequest: {
             /** @description Target collection ID to copy the record to */
             target_collection_id: string;
@@ -779,6 +826,29 @@ export interface components {
             size: number;
             /** @description Image URL */
             url: string;
+        };
+        /** @description Ask for a URL to upload a file straight to the object storage. */
+        ImageUploadUrlRequest: {
+            /**
+             * @description MIME type of the file. The client must PUT with this `Content-Type` and pass it again to `completeImageUpload`
+             * @enum {string}
+             */
+            content_type: "image/png" | "image/jpeg" | "image/webp" | "image/gif" | "audio/mpeg" | "audio/wav" | "text/plain";
+            /**
+             * Format: int64
+             * @description File size in bytes. Must be within the server's limit (`FILE_SIZE_LIMIT_MB`, default 100 MB)
+             */
+            size: number;
+        };
+        /** @description A short-lived URL to PUT the file to. */
+        ImageUploadUrlResponse: {
+            /** @description Presigned PUT URL. Anyone holding it can write this file until `expires_at`; do not log or share it */
+            url: string;
+            /**
+             * Format: date-time
+             * @description When the URL stops working (RFC 3339)
+             */
+            expires_at: string;
         };
         /** @description A short-lived URL to GET a stored file directly from the object storage. */
         ImageUrlResponse: {
@@ -2069,6 +2139,74 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    RecordApi_completeImageUpload: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Act as this user (`user:<id>`), e.g. the records created get this `owner_id`.
+                 *     Only with an `X-Api-Key` whose user has the `service` role, and only for a human user of the tenant (otherwise 403).
+                 *     Ignored with a JWT. */
+                "X-On-Behalf-Of"?: components["parameters"]["TenantScope.onBehalfOf"];
+            };
+            path: {
+                tenantId: components["parameters"]["TenantScope.tenantId"];
+                collectionId: string;
+                recordId: string;
+                fieldName: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompleteImageUploadRequest"];
+            };
+        };
+        responses: {
+            /** @description The request has succeeded. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadImageResponse"];
+                };
+            };
+        };
+    };
+    RecordApi_createImageUploadUrl: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Act as this user (`user:<id>`), e.g. the records created get this `owner_id`.
+                 *     Only with an `X-Api-Key` whose user has the `service` role, and only for a human user of the tenant (otherwise 403).
+                 *     Ignored with a JWT. */
+                "X-On-Behalf-Of"?: components["parameters"]["TenantScope.onBehalfOf"];
+            };
+            path: {
+                tenantId: components["parameters"]["TenantScope.tenantId"];
+                collectionId: string;
+                recordId: string;
+                fieldName: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImageUploadUrlRequest"];
+            };
+        };
+        responses: {
+            /** @description The request has succeeded. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImageUploadUrlResponse"];
+                };
             };
         };
     };

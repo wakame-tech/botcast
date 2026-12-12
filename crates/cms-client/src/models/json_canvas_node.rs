@@ -27,6 +27,9 @@ pub struct JsonCanvasNode {
     pub r#type: Type,
     #[serde(rename = "text")]
     pub text: String,
+    /// JSON Canvas color preset (\"1\"-\"6\"), assigned per collection
+    #[serde(rename = "color", skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 impl JsonCanvasNode {
@@ -39,6 +42,7 @@ impl JsonCanvasNode {
             height,
             r#type,
             text,
+            color: None,
         }
     }
 }
