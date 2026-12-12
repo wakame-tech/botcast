@@ -79,7 +79,7 @@ cd web && npm run check
 ## トレース
 
 - worker は OTLP で collector → Jaeger（v2・badger で保存。UI はローカルが http://localhost:16686 ）にトレースを送る。設定は `deploy/selfhost/otel-collector-config.yaml` / `jaeger-config.yaml` をローカルと共用
-- `POST /jobs` は W3C の `traceparent` をジョブのレコードの `traceparent` に入れ、実行側の `execute_task` の span の親にする（`agent-kit` の `trace_context.rs`）。`POST /jobs`・定期実行の発火（`schedule.fire`）から実行までが 1 本のトレースになる。CMS の API・MCP で直接作ったジョブは実行時に新しいトレースを始める。実行したトレースの ID はジョブの `trace_id` に書き、`GET /jobs` の `traceId` で Jaeger の `/trace/{traceId}` を開ける
+- 定期実行の発火（`schedule.fire`）は W3C の `traceparent` をジョブのレコードの `traceparent` に入れ、実行側の `execute_task` の span の親にする（`agent-kit` の `trace_context.rs`）。発火から実行までが 1 本のトレースになる。web・CMS の API・MCP で直接作ったジョブは実行時に新しいトレースを始める。実行したトレースの ID はジョブの `trace_id` に書き、Jaeger の `/trace/{traceId}` で開ける
 - span: エージェントのループ（`agent.run` / `agent.turn`）、LLM の呼び出し（`chat {model}`。モデル・トークン数・停止理由）、MCP のツール（`execute_tool {name}`。ツール名・成否。リクエストの `params._meta.traceparent` にこの span の `traceparent` を入れる）、CMS（`{METHOD} {パスのテンプレート}`）。プロンプト・応答・ツールの引数の本文は span に入れない
 - 失敗したジョブは `execute_task` の span の status を Error にし、エラーメッセージを付ける
 - MCP のクライアントは `agent-kit` の `McpClient`。botcast-cms につなぐのは worker の `cms_mcp_client`（`tenantId` と `X-On-Behalf-Of`（ジョブの番組の持ち主）を固定の引数にし、LLM に見せるスキーマから外して毎回上書きで入れる。LLM は service のキーで、持ち主として CMS を読む。代理のユーザーを LLM に選ばせない）。結合テストは `MCP_SERVER_ARGS=.../mcp/build/index.js CMS_URL=... CMS_TENANT=... API_KEY=... CMS_TEST_OWNER=user:xxxx cargo test -p worker -- --ignored mcp_`

@@ -120,13 +120,23 @@ const sleep = (ms: number, signal?: AbortSignal) =>
 		});
 	});
 
-/** ジョブが終わるまで待つ。失敗したらエラーにする */
+/** 試聴のジョブを待つ上限（worker の試聴のタイムアウト 5 分と、待ち行列の分） */
+const PREVIEW_WAIT_MS = 6 * 60 * 1000;
+
+/** ジョブが終わるまで待つ。失敗したら・`timeoutMs` を過ぎたらエラーにする */
 export const waitForJob = async (
 	id: string,
 	signal?: AbortSignal,
+	timeoutMs = PREVIEW_WAIT_MS,
 	intervalMs = 1000,
 ): Promise<JobInfo> => {
+	const deadline = Date.now() + timeoutMs;
 	for (;;) {
+		if (Date.now() > deadline) {
+			throw new Error(
+				"時間内に終わりませんでした（worker が止まっているかもしれません）",
+			);
+		}
 		const job = await fetchJob(id, signal);
 		if (job.status === "succeeded") return job;
 		if (job.status === "failed") {
@@ -183,14 +193,22 @@ export const createVoicePreviews = async (
 	);
 };
 
-/** 自分のジョブを新しい順に取得する（ログインが要る）。CMS の read: owner で自分のジョブだけ返る */
+/**
+ * 自分のジョブを新しい順に取得する（ログインが要る）。CMS の read: owner で自分のジョブだけ返る。
+ * 試聴（queue `interactive`）は声の画面で見るので出さない
+ */
 export const fetchJobs = async (): Promise<JobInfo[]> => {
 	const { data, response } = await cmsFetch.GET(
 		"/t/{tenantId}/records/{collectionId}",
 		{
 			params: {
 				path: jobsPath,
-				query: { sort: "created_at", order: "desc", limit: 100 },
+				query: {
+					filter: ["queue:eq:default"],
+					sort: "created_at",
+					order: "desc",
+					limit: 100,
+				},
 			},
 		},
 	);
