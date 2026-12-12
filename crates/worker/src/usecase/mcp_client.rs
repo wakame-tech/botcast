@@ -60,8 +60,10 @@ pub async fn cms_mcp_client(
 /// `jobs` などには届かせない（断るものを並べると増えたときに漏れるので、読んでよいものを並べる）
 pub(crate) const LLM_READABLE_COLLECTIONS: &[&str] = &["podcasts", "episodes", "mails"];
 
-/// ジョブ `act` の LLM が読めるコレクション。台本生成の分に、自分のジョブ（`jobs` は `read: owner`。前に何をしたかの記録）を足す
-pub(crate) const ACT_READABLE_COLLECTIONS: &[&str] = &["podcasts", "episodes", "mails", "jobs"];
+/// ジョブ `act` の LLM が読めるコレクション。台本生成の分に、自分のジョブ（`jobs` は `read: owner`。前に何をしたかの記録）と
+/// 自分の出演の同意（`appearances`）を足す
+pub(crate) const ACT_READABLE_COLLECTIONS: &[&str] =
+    &["podcasts", "episodes", "mails", "jobs", "appearances"];
 
 /// `allowed`（コレクションの ID）のレコードを読む呼び出しだけを通す guard（知らない形は断る）。
 /// - 通すのは `CollectionApi_list`（コレクションの名前とスキーマだけ）と、`collectionId` が許可リストにある呼び出し

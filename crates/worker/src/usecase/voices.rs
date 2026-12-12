@@ -150,7 +150,7 @@ impl Engines {
 }
 
 /// voices の slug として探す価値がある文字列か（スキーマの `slug` の pattern と同じ）
-fn looks_like_slug(s: &str) -> bool {
+pub(crate) fn looks_like_slug(s: &str) -> bool {
     let mut chars = s.chars();
     chars.next().is_some_and(|c| c.is_ascii_lowercase())
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')

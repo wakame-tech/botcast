@@ -360,7 +360,9 @@ pub(crate) fn podcasts_schema(scripts_id: &str, worlds_id: &str) -> Value {
                 "type": "object",
                 "propertyNames": { "minLength": 1, "not": { "pattern": "^[0-9]+$" } },
                 "additionalProperties": { "type": "string" }
-            }
+            },
+            // ゲスト: 台本の別名 → ユーザー ID（`cast` とは別。ゲストの声はゲストの `appearances` から）
+            "guests": guests_schema()
         },
         "required": ["title", "icon"],
         "additionalProperties": false
@@ -411,9 +413,61 @@ pub(crate) fn episodes_schema(podcasts_id: &str) -> Value {
             // CMS がファイルのアップロード (`/images/{audio,srt}`) でここに書き込む
             // (`pointer` / `content_type` / `size` / `url`)。無いとアップロードが 400 になる
             "audio": { "type": "object" },
-            "srt": { "type": "object" }
+            "srt": { "type": "object" },
+            // ゲスト回で話したゲスト（台本の別名 → ユーザー ID）。worker が書く
+            "guests": guests_schema()
         },
         "required": ["title", "podcast_id"],
+        "additionalProperties": false
+    })
+}
+
+/// ゲスト（台本の別名 → ユーザー ID）
+fn guests_schema() -> Value {
+    json!({
+        "type": "object",
+        "propertyNames": { "minLength": 1, "not": { "pattern": "^[0-9]+$" } },
+        "additionalProperties": { "type": "string", "pattern": "^user:[A-Za-z0-9_-]+$" },
+        "maxProperties": super::guests::MAX_GUESTS
+    })
+}
+
+/// ゲストの出演の同意。ゲスト本人の持ち物（`act` の `accept_appearance` で作る）
+pub(crate) fn appearances_schema(podcasts_id: &str) -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "podcast_id": { "type": "string", "x-ref": podcasts_id },
+            // ゲストの声（ゲストの持ち物の voices の slug）
+            "voice": { "type": "string", "pattern": "^[a-z][a-z0-9_-]*$" },
+            // 演じる世界の人物（`act` の `persona` と同じ形）
+            "persona": {
+                "type": "object",
+                "properties": {
+                    "world_id": { "type": "string" },
+                    "person": { "type": "string" },
+                    "at": { "type": "string" }
+                },
+                "required": ["world_id", "person"],
+                "additionalProperties": false
+            },
+            "skills": skills_schema()
+        },
+        "required": ["podcast_id", "voice"],
+        "additionalProperties": false
+    })
+}
+
+/// ゲストのセリフの控え。ゲスト本人の持ち物（worker がゲストの代理で作る）。音声はここにある本文だけをゲストの声で読む
+pub(crate) fn guest_lines_schema(episodes_id: &str) -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "episode_id": { "type": "string", "x-ref": episodes_id },
+            "speaker": { "type": "string" },
+            "lines": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["episode_id", "speaker", "lines"],
         "additionalProperties": false
     })
 }
@@ -503,6 +557,19 @@ pub(crate) async fn seed(cms: &CmsClient) -> anyhow::Result<()> {
         .await?;
     cms.ensure_collection("mails", mails_schema(&episodes), access())
         .await?;
+    // ゲスト回の同意と控え: 読めるのは本人（とサービス）だけ
+    cms.ensure_collection(
+        super::guests::APPEARANCES,
+        appearances_schema(&podcasts),
+        worlds_access(),
+    )
+    .await?;
+    cms.ensure_collection(
+        super::guests::GUEST_LINES,
+        guest_lines_schema(&episodes),
+        worlds_access(),
+    )
+    .await?;
     cms.ensure_collection(
         SKILLS_COLLECTION,
         skills_schema_for_collection(),
