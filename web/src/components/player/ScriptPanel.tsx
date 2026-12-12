@@ -32,17 +32,29 @@ const matches = (section: Section, text: string): boolean =>
 		? text === AUDIO_SUBTITLE
 		: normalize(section.text).includes(text);
 
+/** 重ねたセリフ (相づちなど) は字幕で前のセリフの文の間に入るので、見つからなければこの数だけ戻って探す */
+const LOOKBEHIND = 4;
+
 /**
  * 字幕の各行の話者を台本から引く。
- * worker はセリフを文に分けて字幕にする (1 セリフ → 複数行) ので、字幕の順に台本を先へ進めながら、行の文を含むセクションを探す
+ * worker はセリフを文に分けて字幕にする (1 セリフ → 複数行) ので、字幕の順に台本を先へ進めながら、行の文を含むセクションを探す。
+ * レイヤ (BGM) の音声は字幕に出ないので飛ばす
  */
 export const speakersOf = (lines: Line[], sections: Section[]) => {
 	let cursor = 0;
+	const find = (text: string, from: number) =>
+		sections.findIndex(
+			(section, i) =>
+				i >= from &&
+				!(section.type === "Audio" && section.layer) &&
+				matches(section, text),
+		);
 	return lines.map((line) => {
 		const text = normalize(line.text);
-		const found = sections.findIndex(
-			(section, i) => i >= cursor && matches(section, text),
-		);
+		let found = find(text, cursor);
+		if (found === -1) {
+			found = find(text, Math.max(0, cursor - LOOKBEHIND));
+		}
 		if (found === -1) {
 			return undefined;
 		}

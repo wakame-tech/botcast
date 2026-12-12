@@ -89,6 +89,7 @@ cd web && npm run check
 - skill は引数の `skills`（番組の `skills` と同じ形）だけ。無ければ使わない（組み込みに戻さない）。skill で道具は変わらない
 - `persona` があれば最初にその人物の時刻 `at`（世界の現地時刻。無ければ今）の世界の文脈を作り（作れなければ失敗）、道具 `world_knowledge` で渡す。LLM に人物・時刻・世界を選ばせない
 - `result` は `{ actions: [{ tool, id }] }`（worker が記録した道具の呼び出し）。LLM の最終応答は使わない
+- ゲスト回: 番組の `guests`（別名 → ユーザー ID）に招待し、ゲスト本人が `act` の `accept_appearance` で `appearances` を作ると、`generateEpisode`（LLM）がホストとゲストに番を渡し合わせて台本を作る（`usecase/guest_episode.rs`。ゲストの番はゲストのキー・世界・skill）。ゲストのセリフはゲストの持ち物の `guest_lines` に控え、音声はその本文だけをゲストの声で読む（`usecase/guests.rs`）
 
 ## トレース
 
@@ -125,6 +126,7 @@ cd web && npm run check
 ## 声と配役
 
 - 声は CMS の `voices`（`slug`（x-unique。英小文字で始める）・`name`・`engine`（`TTS_ENGINES` の名前）・`voice_id`・`styles`・`ref_audio`・`params`・`seed`・`caption`・`sample`・`icon`）。web の「声」画面で作成し、参照音声・試聴用の音声・アイコン画像をアップロードする
+- セクションの重ね方（`audio_generator` の `timeline.rs`）: セリフ・音声の `overlap_at`（0〜1）で直前の本線のセクションに重ねて鳴らす（相づち・割り込み・同時に話す。本線は押さないが、はみ出た分だけ次の本線を後ろにずらす）。`Audio` の `layer`（名前。数は任意）は本線の下で鳴らす BGM・DJ の曲などで、同じレイヤの次のセクションで入れ替わり、`url` が空なら止まる（`loop`・`volume`・`fade_in`・`fade_out`）。重ねる・レイヤが無ければ今までどおり結合するだけ。SRT は鳴り始めの順で、レイヤは入れない
 - 番組の配役は `podcasts.cast = { "<別名>": "<voices の slug>" }`。web の番組の編集画面で編集する。台本（スクリプト・LLM）は `speaker` に別名を書き、任意の `style`（口調・感情の自由文）を付けられる
 - worker は音声生成の前に `speaker` を 配役の別名 → `voices` の slug → 数字だけなら旧形式（既定のエンジンのスタイル ID）の順で解決する（`usecase/voices.rs`）。`cast` も `voices` も無い番組は今までどおり動く
 - 使える声は番組の持ち主（podcast の `owner_id`）の声だけ。`voices` は `read: owner`。配役の別名に数字だけは使えない。参照音声は `audio/*` で 20MB（`MAX_FILE_SIZE`）まで

@@ -2,8 +2,8 @@ use super::agent_service::{LocalTool, Usage};
 use super::cms_client::{CmsClient, ListQuery, ScriptOutput};
 use super::fetch_url_tool::{content_json, FetchUrlTool, FETCH_URL_SYSTEM_PROMPT};
 use super::guest_episode::{
-    converse, GuestSpeaker, HostSpeaker, GUEST_PERSONA_SYSTEM_PROMPT, GUEST_SYSTEM_PROMPT,
-    HOST_SYSTEM_PROMPT,
+    converse, guest_system_prompt, host_system_prompt, GuestSpeaker, HostSpeaker,
+    GUEST_PERSONA_SYSTEM_PROMPT,
 };
 use super::guests::{guests_of, Appearance, GuestStore, GUEST_LINES};
 use super::safe_fetch::{SafeFetcher, UrlFetcher, USER_AGENT};
@@ -380,7 +380,7 @@ impl EpisodeGenerator<'_> {
             .await
             .with_context(|| format!("Failed to load the skills of guest {alias:?}"))?
             .set;
-        let mut system = GUEST_SYSTEM_PROMPT.to_string();
+        let mut system = guest_system_prompt();
         let knowledge = match &appearance.persona {
             Some(persona) => {
                 let persona: super::act::Persona = serde_json::from_value(persona.clone())
@@ -535,7 +535,7 @@ impl EpisodeGenerator<'_> {
                 }
                 guests.push(self.guest_speaker(alias, appearance).await?);
             }
-            system.push_str(HOST_SYSTEM_PROMPT);
+            system.push_str(&host_system_prompt());
             let host = HostSpeaker {
                 owner: podcast["owner_id"].as_str().map(str::to_string),
                 system,

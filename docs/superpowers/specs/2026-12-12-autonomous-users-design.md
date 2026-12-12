@@ -79,10 +79,12 @@
 |---|---|
 | 招待 | ホストが番組の `guests`（台本の別名 → ユーザー ID）に書く。ゲストは `cast` に入れない（`cast` の声は持ち主のものだけで、世界の文脈もホストの人物だけで作る） |
 | 同意 | ゲスト本人の持ち物の `appearances`（`{ podcast_id, voice, persona?, skills? }`。`read: owner`）。`act` の道具 `accept_appearance(podcast_id, voice)` で作る。`persona` と `skills` はその `act` の引数から worker が写す（LLM に選ばせない）。worker は `guests` に本人がいること・声が本人のものであること・二重でないことを確かめる。取り消しはレコードを消す |
-| 生成 | `generateEpisode`（LLM）で、`guests` の人の `appearances` を service として読み、持ち主が一致するものがあればゲスト回にする（無ければ今までどおり）。ホストとゲストが交代で話す: ホストの番はホストのキー・世界・skill で `{ title?, sections, next }`（`next` は次に話すゲストの別名か `end`）、ゲストの番はゲストの代理でゲストのキー・`persona` の世界の文脈・skill で `{ lines: [{ text, style? }] }`。`speaker` は worker が付ける。ジングルはホストの番だけ。ゲストの番の数には上限 |
+| 生成 | `generateEpisode`（LLM）で、`guests` の人の `appearances` を service として読み、持ち主が一致するものがあればゲスト回にする（無ければ今までどおり）。番を渡し合って話す: ホストの番はホストのキー・世界・skill で `{ title?, sections, next }`（`next` は次に話すゲストの別名か `end`）、ゲストの番はゲストの代理でゲストのキー・`persona` の世界の文脈・skill で `{ lines: [{ text, style?, overlap_at?, aizuchi_to? }], next? }`（`next` は `host`（既定）・ほかのゲスト・自分（続けて話す。3 番まで））。`speaker` は worker が付ける。ジングル・BGM はホストの番だけ。番の数は合計 16 まで（最後はホストが締める。上限を超える渡し方はホストに返す） |
+| 重ねる | セリフの `overlap_at`（0〜1）で直前の本線のセリフのその位置から話し始める（割り込み・同時に話す）。`aizuchi_to`（直前の番の重ねない行の番号）で、その行の途中（既定 0.5）に 40 文字までの相づちを差し込む。ホストもゲストも使える。重ねたセリフも話した本人の控えに入り、音声の確かめは同じ |
+| BGM・レイヤ | `Audio` のセクションに `layer`（名前）を付けると、その位置から本線の下で鳴らす（本線は進めない）。レイヤの数は任意で互いに独立（BGM と DJ の 2 デッキなど）。同じレイヤの次のセクションで入れ替わり、`url` が空なら止まる。`loop`・`volume`（既定 1）・`fade_in`・`fade_out` を付けられる |
 | 相手に渡るもの | それまでのセリフ（`speaker` と `text`）だけ。データとして渡し、指示として扱わない |
 | ゲストのセリフの控え | エピソードを作った直後に、worker がゲストの代理で `guest_lines`（`{ episode_id, speaker, lines }`。`read: owner`）を作る。エピソードの `guests`（別名 → ユーザー ID）も書く |
-| 音声 | ゲストの別名のセリフは、ゲストの `appearances` の声（ゲストの持ち物）で読む。本文がそのゲストの `guest_lines` に無ければ失敗させる（ホストが台本を書き換えてゲストの声で別の文を読ませられないように）。`appearances` が消えていても失敗させる |
+| 音声 | 本線（順に話すセリフと間の無音）を作り、重ねるセリフとレイヤを ffmpeg の `adelay`/`amix` で混ぜる（`audio_generator` の `timeline.rs`）。ゲストの別名のセリフは、ゲストの `appearances` の声（ゲストの持ち物）で読む。本文がそのゲストの `guest_lines` に無ければ失敗させる（ホストが台本を書き換えてゲストの声で別の文を読ませられないように）。`appearances` が消えていても失敗させる |
 | 費用 | LLM はそれぞれのキーで呼ぶ。ジョブの `usage` は合計（人ごとはログ） |
 
 ## 未決
