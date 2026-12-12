@@ -375,6 +375,78 @@ export const imageContentType = (
 /** アップロードするファイルの大きさの上限 (worker の `MAX_FILE_SIZE` と同じ値) */
 export const MAX_FILE_SIZE = 20 * 1024 * 1024;
 
+/** CMS が受け付けるファイルの形式 */
+export type CmsFileContentType =
+	components["schemas"]["UploadImageRequest"]["content_type"];
+
+/** ファイルを置くフィールド (`collectionId` はコレクション名でもよい) */
+export type CmsFileTarget = {
+	collectionId: string;
+	recordId: string;
+	fieldName: string;
+};
+
+/**
+ * ファイルをレコードのフィールドに保存する。
+ * CMS がオブジェクトストレージ (R2) に置いていれば署名付き URL へ直接 PUT して `complete` で確定し、
+ * できないとき (ローカル保存の CMS は 501、`upload-url` の無い CMS は 404/405、
+ * バケットの CORS に PUT が無いなど PUT が通らない) は Base64 の JSON で送る
+ */
+export const uploadCmsFile = async (
+	target: CmsFileTarget,
+	file: File,
+	contentType: CmsFileContentType,
+): Promise<void> => {
+	const path = { tenantId: CMS_TENANT, ...target };
+	const signed = await cmsFetch.POST(
+		"/t/{tenantId}/records/{collectionId}/{recordId}/images/{fieldName}/upload-url",
+		{
+			params: { path },
+			body: { content_type: contentType, size: file.size },
+		},
+	);
+	if (signed.data) {
+		const put = await fetch(signed.data.url, {
+			method: "PUT",
+			// 署名付き URL はそれ自体が鍵なので、CMS のトークンは付けない
+			headers: { "Content-Type": contentType },
+			body: file,
+		}).catch(() => null);
+		if (put?.ok) {
+			const done = await cmsFetch.POST(
+				"/t/{tenantId}/records/{collectionId}/{recordId}/images/{fieldName}/complete",
+				{ params: { path }, body: { content_type: contentType } },
+			);
+			if (!done.response.ok) {
+				throw new Error(
+					`Failed to upload ${target.fieldName}: ${done.response.status}`,
+				);
+			}
+			return;
+		}
+	} else if (![404, 405, 501].includes(signed.response.status)) {
+		throw new Error(
+			`Failed to upload ${target.fieldName}: ${signed.response.status}`,
+		);
+	}
+	const res = await cmsFetch.POST(
+		"/t/{tenantId}/records/{collectionId}/{recordId}/images/{fieldName}",
+		{
+			params: { path },
+			body: {
+				data: await fileToBase64(file),
+				content_type: contentType,
+				filename: file.name,
+			},
+		},
+	);
+	if (!res.response.ok) {
+		throw new Error(
+			`Failed to upload ${target.fieldName}: ${res.response.status}`,
+		);
+	}
+};
+
 /** ファイルを Base64 にする (CMS のアップロードの形式) */
 export const fileToBase64 = async (file: Blob): Promise<string> => {
 	const bytes = new Uint8Array(await file.arrayBuffer());

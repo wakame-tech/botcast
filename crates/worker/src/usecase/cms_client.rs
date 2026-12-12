@@ -571,8 +571,104 @@ impl CmsClient {
         decode_file(res, max_size)
     }
 
-    /// ファイルをレコードのフィールドに保存し、取得用の URL（CMS からの相対パス）を返す
+    /// ファイルをレコードのフィールドに保存し、取得用の URL（CMS からの相対パス）を返す。
+    /// CMS がオブジェクトストレージに置いていれば署名付き URL へ直接 PUT し（Base64 にしない）、
+    /// できない CMS（ローカル保存は 501、`upload-url` の無い版は 404/405）なら Base64 で送る
     pub(crate) async fn upload_file(
+        &self,
+        collection: &str,
+        record_id: &str,
+        field: &str,
+        data: &[u8],
+        content_type: &str,
+    ) -> anyhow::Result<String> {
+        if let Some(url) = self
+            .upload_file_direct(collection, record_id, field, data, content_type)
+            .await?
+        {
+            return Ok(url);
+        }
+        self.upload_file_base64(collection, record_id, field, data, content_type)
+            .await
+    }
+
+    /// 署名付き URL への直接アップロード（CMS の `upload-url` → PUT → `complete`）。CMS ができなければ `None`
+    async fn upload_file_direct(
+        &self,
+        collection: &str,
+        record_id: &str,
+        field: &str,
+        data: &[u8],
+        content_type: &str,
+    ) -> anyhow::Result<Option<String>> {
+        let collection_id = self.collection_id(collection).await?;
+        let requested = traced_cms_call_raw(
+            "POST",
+            "/t/{tenantId}/records/{collectionId}/{recordId}/images/{fieldName}/upload-url",
+            record_api::record_api_create_image_upload_url(
+                &self.config,
+                record_api::RecordApiCreateImageUploadUrlParams {
+                    tenant_id: self.tenant.clone(),
+                    collection_id: collection_id.clone(),
+                    record_id: record_id.to_string(),
+                    field_name: field.to_string(),
+                    image_upload_url_request: models::ImageUploadUrlRequest {
+                        content_type: serde_json::from_value(serde_json::json!(content_type))
+                            .with_context(|| {
+                                format!("CMS does not accept content type '{content_type}'")
+                            })?,
+                        size: data.len() as i64,
+                    },
+                    x_on_behalf_of: None,
+                },
+            ),
+        )
+        .await;
+        let upload = match requested {
+            Ok(upload) => upload,
+            Err(CmsError::ResponseError(res)) if direct_upload_unsupported(res.status) => {
+                return Ok(None);
+            }
+            Err(e) => return Err(cms_error(e)),
+        };
+        // 署名付き URL はそれ自体が鍵なので、ログにも span にも出さない
+        let put = self
+            .config
+            .client
+            .put(&upload.url)
+            .header(reqwest::header::CONTENT_TYPE, content_type)
+            .body(data.to_vec())
+            .send()
+            .await
+            .context("failed to upload the file to the object storage")?;
+        anyhow::ensure!(
+            put.status().is_success(),
+            "the object storage refused the upload: {}",
+            put.status()
+        );
+        let done = traced_cms_call(
+            "POST",
+            "/t/{tenantId}/records/{collectionId}/{recordId}/images/{fieldName}/complete",
+            record_api::record_api_complete_image_upload(
+                &self.config,
+                record_api::RecordApiCompleteImageUploadParams {
+                    tenant_id: self.tenant.clone(),
+                    collection_id,
+                    record_id: record_id.to_string(),
+                    field_name: field.to_string(),
+                    complete_image_upload_request: models::CompleteImageUploadRequest {
+                        content_type: serde_json::from_value(serde_json::json!(content_type))?,
+                    },
+                    x_on_behalf_of: None,
+                },
+            ),
+        )
+        .await?;
+        Ok(Some(done.url))
+    }
+
+    /// Base64 の JSON でのアップロード（`POST .../images/{field}`）
+    async fn upload_file_base64(
         &self,
         collection: &str,
         record_id: &str,
@@ -658,6 +754,16 @@ fn ok_if_missing<E: Debug>(result: Result<(), CmsError<E>>) -> anyhow::Result<()
         Err(CmsError::ResponseError(res)) if res.status == reqwest::StatusCode::NOT_FOUND => Ok(()),
         Err(e) => Err(cms_error(e)),
     }
+}
+
+/// 直接アップロードができない CMS の応答か（ローカル保存は 501、`upload-url` の無い版は 404/405）
+fn direct_upload_unsupported(status: reqwest::StatusCode) -> bool {
+    matches!(
+        status,
+        reqwest::StatusCode::NOT_IMPLEMENTED
+            | reqwest::StatusCode::NOT_FOUND
+            | reqwest::StatusCode::METHOD_NOT_ALLOWED
+    )
 }
 
 /// 生成クライアントのエラーを、CMS の状態コードと本文が分かる anyhow のエラーにする
@@ -863,6 +969,10 @@ mod tests {
     fn upload_content_types_used_by_the_worker_are_accepted() {
         for ct in ["audio/mpeg", "text/plain"] {
             serde_json::from_value::<models::upload_image_request::ContentType>(json!(ct)).unwrap();
+            serde_json::from_value::<models::image_upload_url_request::ContentType>(json!(ct))
+                .unwrap();
+            serde_json::from_value::<models::complete_image_upload_request::ContentType>(json!(ct))
+                .unwrap();
         }
     }
 
@@ -911,6 +1021,131 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("too large"), "{err}");
+    }
+
+    /// 直接アップロード: CMS が出した署名付き URL へ PUT し（CMS のキーは付けない）、`complete` で確定する。
+    /// CMS が直接アップロードできない（501 / 404）ときは Base64 の `POST .../images/{field}` に戻る
+    #[tokio::test]
+    async fn upload_file_puts_to_the_signed_url_or_falls_back_to_base64() {
+        use axum::{
+            extract::{Path, State},
+            http::{HeaderMap, StatusCode},
+            routing::{post, put},
+            Json, Router,
+        };
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Default)]
+        struct Seen {
+            put: Option<(Vec<u8>, String, bool)>,
+            completed: Option<String>,
+            base64: Option<String>,
+        }
+        type S = (Arc<Mutex<Seen>>, String, StatusCode);
+
+        async fn upload_url(
+            State((_, base, status)): State<S>,
+            Path((_, _, _, field)): Path<(String, String, String, String)>,
+            Json(body): Json<serde_json::Value>,
+        ) -> Result<Json<serde_json::Value>, StatusCode> {
+            if status != StatusCode::OK {
+                return Err(status);
+            }
+            assert_eq!(body, json!({ "content_type": "audio/mpeg", "size": 3 }));
+            Ok(Json(json!({
+                "url": format!("{base}/bucket/{field}.mp3?X-Amz-Signature=x"),
+                "expires_at": "2026-12-12T00:00:00Z"
+            })))
+        }
+        async fn bucket(
+            State((seen, _, _)): State<S>,
+            headers: HeaderMap,
+            body: axum::body::Bytes,
+        ) -> StatusCode {
+            seen.lock().unwrap().put = Some((
+                body.to_vec(),
+                headers["content-type"].to_str().unwrap().to_string(),
+                headers.contains_key("x-api-key"),
+            ));
+            StatusCode::OK
+        }
+        async fn complete(
+            State((seen, _, _)): State<S>,
+            Path((_, c, r, field)): Path<(String, String, String, String)>,
+            Json(body): Json<serde_json::Value>,
+        ) -> Json<serde_json::Value> {
+            seen.lock().unwrap().completed = Some(body["content_type"].as_str().unwrap().into());
+            Json(json!({
+                "pointer": format!("images:/{c}/{r}/{field}"),
+                "url": format!("/records/{c}/{r}/images/{field}")
+            }))
+        }
+        async fn base64_upload(
+            State((seen, _, _)): State<S>,
+            Path((_, c, r, field)): Path<(String, String, String, String)>,
+            Json(body): Json<serde_json::Value>,
+        ) -> (StatusCode, Json<serde_json::Value>) {
+            seen.lock().unwrap().base64 = Some(body["data"].as_str().unwrap().into());
+            (
+                StatusCode::CREATED,
+                Json(json!({
+                    "pointer": format!("images:/{c}/{r}/{field}"),
+                    "url": format!("/records/{c}/{r}/images/{field}")
+                })),
+            )
+        }
+
+        async fn serve(status: StatusCode) -> (CmsClient, Arc<Mutex<Seen>>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let seen = Arc::new(Mutex::new(Seen::default()));
+            let files = "/t/:tenant/records/:collection/:record/images/:field";
+            let router = Router::new()
+                .route(&format!("{files}/upload-url"), post(upload_url))
+                .route(&format!("{files}/complete"), post(complete))
+                .route(files, post(base64_upload))
+                .route("/bucket/:key", put(bucket))
+                .with_state((seen.clone(), base.clone(), status));
+            tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+            let cms = CmsClient::new(base, "botcast".to_string(), Some("key".to_string()));
+            cms.collection_ids
+                .lock()
+                .await
+                .insert("episodes".to_string(), "c_ep".to_string());
+            (cms, seen)
+        }
+
+        // R2 に置く CMS: 署名付き URL へ PUT して complete
+        let (cms, seen) = serve(StatusCode::OK).await;
+        let url = cms
+            .upload_file("episodes", "e1", "audio", b"ID3", "audio/mpeg")
+            .await
+            .unwrap();
+        assert_eq!(url, "/records/c_ep/e1/images/audio");
+        {
+            let seen = seen.lock().unwrap();
+            assert_eq!(
+                seen.put,
+                Some((b"ID3".to_vec(), "audio/mpeg".to_string(), false))
+            );
+            assert_eq!(seen.completed.as_deref(), Some("audio/mpeg"));
+            assert_eq!(seen.base64, None);
+        }
+
+        // ローカル保存の CMS (501) と、upload-url の無い古い CMS (404) は Base64 に戻る
+        for status in [StatusCode::NOT_IMPLEMENTED, StatusCode::NOT_FOUND] {
+            let (cms, seen) = serve(status).await;
+            let url = cms
+                .upload_file("episodes", "e1", "audio", b"ID3", "audio/mpeg")
+                .await
+                .unwrap();
+            assert_eq!(url, "/records/c_ep/e1/images/audio");
+            {
+                let seen = seen.lock().unwrap();
+                assert_eq!(seen.base64.as_deref(), Some(BASE64.encode(b"ID3").as_str()));
+                assert!(seen.put.is_none() && seen.completed.is_none());
+            }
+        }
     }
 
     /// `CMS_URL` / `CMS_TENANT` / `API_KEY` の CMS に、worker が使う操作を一通り送る。

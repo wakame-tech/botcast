@@ -46,14 +46,17 @@ Class | Method | HTTP request | Description
 *CollectionsApi* | [**collection_api_update**](docs/CollectionsApi.md#collection_api_update) | **PUT** /t/{tenantId}/collections/{collectionId} | 
 *MeApi* | [**me_api_tenants**](docs/MeApi.md#me_api_tenants) | **GET** /me/tenants | 
 *ReactiveApi* | [**reactive_api_events**](docs/ReactiveApi.md#reactive_api_events) | **GET** /t/{tenantId}/reactive/events | 
+*RecordApi* | [**record_api_complete_image_upload**](docs/RecordApi.md#record_api_complete_image_upload) | **POST** /t/{tenantId}/records/{collectionId}/{recordId}/images/{fieldName}/complete | 
 *RecordApi* | [**record_api_copy_record**](docs/RecordApi.md#record_api_copy_record) | **POST** /t/{tenantId}/records/{collectionId}/{recordId}/copy | 
 *RecordApi* | [**record_api_create**](docs/RecordApi.md#record_api_create) | **POST** /t/{tenantId}/records/{collectionId} | 
+*RecordApi* | [**record_api_create_image_upload_url**](docs/RecordApi.md#record_api_create_image_upload_url) | **POST** /t/{tenantId}/records/{collectionId}/{recordId}/images/{fieldName}/upload-url | 
 *RecordApi* | [**record_api_delete**](docs/RecordApi.md#record_api_delete) | **DELETE** /t/{tenantId}/records/{collectionId}/{recordId} | 
 *RecordApi* | [**record_api_delete_image**](docs/RecordApi.md#record_api_delete_image) | **DELETE** /t/{tenantId}/records/{collectionId}/{recordId}/images/{fieldName} | 
 *RecordApi* | [**record_api_eval**](docs/RecordApi.md#record_api_eval) | **POST** /t/{tenantId}/records/{collectionId}/eval | 
 *RecordApi* | [**record_api_generate**](docs/RecordApi.md#record_api_generate) | **POST** /t/{tenantId}/records/{collectionId}/generate | 
 *RecordApi* | [**record_api_generate_data**](docs/RecordApi.md#record_api_generate_data) | **POST** /t/{tenantId}/records/{collectionId}/generate-data | 
 *RecordApi* | [**record_api_get_image**](docs/RecordApi.md#record_api_get_image) | **GET** /t/{tenantId}/records/{collectionId}/{recordId}/images/{fieldName} | 
+*RecordApi* | [**record_api_get_image_url**](docs/RecordApi.md#record_api_get_image_url) | **GET** /t/{tenantId}/records/{collectionId}/{recordId}/images/{fieldName}/url | 
 *RecordApi* | [**record_api_list**](docs/RecordApi.md#record_api_list) | **GET** /t/{tenantId}/records/{collectionId} | 
 *RecordApi* | [**record_api_list_with_relations**](docs/RecordApi.md#record_api_list_with_relations) | **GET** /t/{tenantId}/records/{collectionId}/with-relations | 
 *RecordApi* | [**record_api_merge_records**](docs/RecordApi.md#record_api_merge_records) | **POST** /t/{tenantId}/records/{collectionId}/merge | 
@@ -87,6 +90,7 @@ Class | Method | HTTP request | Description
  - [CanvasQueryResponse](docs/CanvasQueryResponse.md)
  - [Collection](docs/Collection.md)
  - [CollectionAccess](docs/CollectionAccess.md)
+ - [CompleteImageUploadRequest](docs/CompleteImageUploadRequest.md)
  - [CopyRecordRequest](docs/CopyRecordRequest.md)
  - [CreateEdgeRequest](docs/CreateEdgeRequest.md)
  - [CreateOrUpdateCollection](docs/CreateOrUpdateCollection.md)
@@ -107,6 +111,9 @@ Class | Method | HTTP request | Description
  - [GeneratedRecordData](docs/GeneratedRecordData.md)
  - [GetImageResponse](docs/GetImageResponse.md)
  - [ImageField](docs/ImageField.md)
+ - [ImageUploadUrlRequest](docs/ImageUploadUrlRequest.md)
+ - [ImageUploadUrlResponse](docs/ImageUploadUrlResponse.md)
+ - [ImageUrlResponse](docs/ImageUrlResponse.md)
  - [IssueApiKey](docs/IssueApiKey.md)
  - [IssuedApiKey](docs/IssuedApiKey.md)
  - [JoinMode](docs/JoinMode.md)

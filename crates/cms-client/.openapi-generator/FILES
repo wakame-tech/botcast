@@ -24,6 +24,7 @@ src/models/canvas_query_request.rs
 src/models/canvas_query_response.rs
 src/models/collection.rs
 src/models/collection_access.rs
+src/models/complete_image_upload_request.rs
 src/models/copy_record_request.rs
 src/models/create_edge_request.rs
 src/models/create_or_update_collection.rs
@@ -44,6 +45,9 @@ src/models/generate_record_request.rs
 src/models/generated_record_data.rs
 src/models/get_image_response.rs
 src/models/image_field.rs
+src/models/image_upload_url_request.rs
+src/models/image_upload_url_response.rs
+src/models/image_url_response.rs
 src/models/issue_api_key.rs
 src/models/issued_api_key.rs
 src/models/join_mode.rs

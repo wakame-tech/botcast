@@ -25,6 +25,18 @@ pub struct CanvasQueryRequest {
     /// Export format
     #[serde(rename = "format")]
     pub format: Format,
+    /// `x-ref` paths to follow as edges in addition to the stored edges, as patterns where `[]` stands for every array element (e.g. `relations[].to`, `organizations[]`). `[\"*\"]` follows every `x-ref`. Omitted: stored edges only. The edge label is the string `label` next to the reference inside the same object (e.g. `relations[].label`), otherwise the path without `[]`. A reference that duplicates a stored edge (same direction and label) is left out.
+    #[serde(rename = "ref_fields", skip_serializing_if = "Option::is_none")]
+    pub ref_fields: Option<Vec<String>>,
+    /// Edges to follow: `out` (default) follows outgoing edges and references; `both` also incoming ones
+    #[serde(rename = "direction", skip_serializing_if = "Option::is_none")]
+    pub direction: Option<Direction>,
+    /// Node text: `data` (default) is the record's `data` as JSON; `title` is the record's title (the collection's `x-title` field, otherwise `name` / `title` / `label`, otherwise the record ID) and the collection name, on smaller nodes
+    #[serde(rename = "node_text", skip_serializing_if = "Option::is_none")]
+    pub node_text: Option<NodeText>,
+    /// Truncate strings in the node text longer than this many characters, ending them with `…`
+    #[serde(rename = "max_text_length", skip_serializing_if = "Option::is_none")]
+    pub max_text_length: Option<i32>,
 }
 
 impl CanvasQueryRequest {
@@ -34,6 +46,10 @@ impl CanvasQueryRequest {
             depth: None,
             conditions: None,
             format,
+            ref_fields: None,
+            direction: None,
+            node_text: None,
+            max_text_length: None,
         }
     }
 }
@@ -49,6 +65,34 @@ pub enum Format {
 impl Default for Format {
     fn default() -> Format {
         Self::JsonCanvas
+    }
+}
+/// Edges to follow: `out` (default) follows outgoing edges and references; `both` also incoming ones
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+pub enum Direction {
+    #[serde(rename = "out")]
+    Out,
+    #[serde(rename = "both")]
+    Both,
+}
+
+impl Default for Direction {
+    fn default() -> Direction {
+        Self::Out
+    }
+}
+/// Node text: `data` (default) is the record's `data` as JSON; `title` is the record's title (the collection's `x-title` field, otherwise `name` / `title` / `label`, otherwise the record ID) and the collection name, on smaller nodes
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+pub enum NodeText {
+    #[serde(rename = "data")]
+    Data,
+    #[serde(rename = "title")]
+    Title,
+}
+
+impl Default for NodeText {
+    fn default() -> NodeText {
+        Self::Data
     }
 }
 

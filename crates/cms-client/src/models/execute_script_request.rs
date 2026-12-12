@@ -17,8 +17,10 @@ pub struct ExecuteScriptRequest {
     pub language: Language,
     #[serde(rename = "code")]
     pub code: String,
+    /// Ignored: the server never sends preload code to the sandbox
     #[serde(rename = "preload", skip_serializing_if = "Option::is_none")]
     pub preload: Option<String>,
+    /// Ignored: scripts never get network access (the server always sends `false`)
     #[serde(rename = "enable_network", skip_serializing_if = "Option::is_none")]
     pub enable_network: Option<bool>,
 }

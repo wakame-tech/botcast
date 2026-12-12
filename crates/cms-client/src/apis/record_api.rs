@@ -14,6 +14,18 @@ use serde::{Deserialize, Serialize, de::Error as _};
 use crate::{apis::ResponseContent, models};
 use super::{Error, configuration, ContentType};
 
+/// struct for passing parameters to the method [`record_api_complete_image_upload`]
+#[derive(Clone, Debug)]
+pub struct RecordApiCompleteImageUploadParams {
+    pub tenant_id: String,
+    pub collection_id: String,
+    pub record_id: String,
+    pub field_name: String,
+    pub complete_image_upload_request: models::CompleteImageUploadRequest,
+    /// Act as this user (`user:<id>`), e.g. the records created get this `owner_id`. Only with an `X-Api-Key` whose user has the `service` role, and only for a human user of the tenant (otherwise 403). Ignored with a JWT.
+    pub x_on_behalf_of: Option<String>
+}
+
 /// struct for passing parameters to the method [`record_api_copy_record`]
 #[derive(Clone, Debug)]
 pub struct RecordApiCopyRecordParams {
@@ -31,6 +43,18 @@ pub struct RecordApiCreateParams {
     pub tenant_id: String,
     pub collection_id: String,
     pub create_or_update_record: models::CreateOrUpdateRecord,
+    /// Act as this user (`user:<id>`), e.g. the records created get this `owner_id`. Only with an `X-Api-Key` whose user has the `service` role, and only for a human user of the tenant (otherwise 403). Ignored with a JWT.
+    pub x_on_behalf_of: Option<String>
+}
+
+/// struct for passing parameters to the method [`record_api_create_image_upload_url`]
+#[derive(Clone, Debug)]
+pub struct RecordApiCreateImageUploadUrlParams {
+    pub tenant_id: String,
+    pub collection_id: String,
+    pub record_id: String,
+    pub field_name: String,
+    pub image_upload_url_request: models::ImageUploadUrlRequest,
     /// Act as this user (`user:<id>`), e.g. the records created get this `owner_id`. Only with an `X-Api-Key` whose user has the `service` role, and only for a human user of the tenant (otherwise 403). Ignored with a JWT.
     pub x_on_behalf_of: Option<String>
 }
@@ -91,6 +115,17 @@ pub struct RecordApiGenerateDataParams {
 /// struct for passing parameters to the method [`record_api_get_image`]
 #[derive(Clone, Debug)]
 pub struct RecordApiGetImageParams {
+    pub tenant_id: String,
+    pub collection_id: String,
+    pub record_id: String,
+    pub field_name: String,
+    /// Act as this user (`user:<id>`), e.g. the records created get this `owner_id`. Only with an `X-Api-Key` whose user has the `service` role, and only for a human user of the tenant (otherwise 403). Ignored with a JWT.
+    pub x_on_behalf_of: Option<String>
+}
+
+/// struct for passing parameters to the method [`record_api_get_image_url`]
+#[derive(Clone, Debug)]
+pub struct RecordApiGetImageUrlParams {
     pub tenant_id: String,
     pub collection_id: String,
     pub record_id: String,
@@ -210,6 +245,13 @@ pub struct RecordApiUploadImageParams {
 }
 
 
+/// struct for typed errors of method [`record_api_complete_image_upload`]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum RecordApiCompleteImageUploadError {
+    UnknownValue(serde_json::Value),
+}
+
 /// struct for typed errors of method [`record_api_copy_record`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -221,6 +263,13 @@ pub enum RecordApiCopyRecordError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum RecordApiCreateError {
+    UnknownValue(serde_json::Value),
+}
+
+/// struct for typed errors of method [`record_api_create_image_upload_url`]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum RecordApiCreateImageUploadUrlError {
     UnknownValue(serde_json::Value),
 }
 
@@ -263,6 +312,13 @@ pub enum RecordApiGenerateDataError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum RecordApiGetImageError {
+    UnknownValue(serde_json::Value),
+}
+
+/// struct for typed errors of method [`record_api_get_image_url`]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum RecordApiGetImageUrlError {
     UnknownValue(serde_json::Value),
 }
 
@@ -322,6 +378,56 @@ pub enum RecordApiUploadImageError {
     UnknownValue(serde_json::Value),
 }
 
+
+/// Commit a file uploaded to the URL from `createImageUploadUrl`: checks that it is there, within the size limit and of the given type, then sets the field like `uploadImage` does. Fails with 400 otherwise (an invalid file is removed).
+pub async fn record_api_complete_image_upload(configuration: &configuration::Configuration, params: RecordApiCompleteImageUploadParams) -> Result<models::UploadImageResponse, Error<RecordApiCompleteImageUploadError>> {
+
+    let uri_str = format!("{}/t/{tenantId}/records/{collectionId}/{recordId}/images/{fieldName}/complete", configuration.base_path, tenantId=crate::apis::urlencode(params.tenant_id), collectionId=crate::apis::urlencode(params.collection_id), recordId=crate::apis::urlencode(params.record_id), fieldName=crate::apis::urlencode(params.field_name));
+    let mut req_builder = configuration.client.request(reqwest::Method::POST, &uri_str);
+
+    if let Some(ref user_agent) = configuration.user_agent {
+        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
+    }
+    if let Some(param_value) = params.x_on_behalf_of {
+        req_builder = req_builder.header("X-On-Behalf-Of", param_value.to_string());
+    }
+    if let Some(ref apikey) = configuration.api_key {
+        let key = apikey.key.clone();
+        let value = match apikey.prefix {
+            Some(ref prefix) => format!("{} {}", prefix, key),
+            None => key,
+        };
+        req_builder = req_builder.header("X-Api-Key", value);
+    };
+    if let Some(ref token) = configuration.bearer_access_token {
+        req_builder = req_builder.bearer_auth(token.to_owned());
+    };
+    req_builder = req_builder.json(&params.complete_image_upload_request);
+
+    let req = req_builder.build()?;
+    let resp = configuration.client.execute(req).await?;
+
+    let status = resp.status();
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream");
+    let content_type = super::ContentType::from(content_type);
+
+    if !status.is_client_error() && !status.is_server_error() {
+        let content = resp.text().await?;
+        match content_type {
+            ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
+            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::UploadImageResponse`"))),
+            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `models::UploadImageResponse`")))),
+        }
+    } else {
+        let content = resp.text().await?;
+        let entity: Option<RecordApiCompleteImageUploadError> = serde_json::from_str(&content).ok();
+        Err(Error::ResponseError(ResponseContent { status, content, entity }))
+    }
+}
 
 pub async fn record_api_copy_record(configuration: &configuration::Configuration, params: RecordApiCopyRecordParams) -> Result<models::Record, Error<RecordApiCopyRecordError>> {
 
@@ -417,6 +523,56 @@ pub async fn record_api_create(configuration: &configuration::Configuration, par
     } else {
         let content = resp.text().await?;
         let entity: Option<RecordApiCreateError> = serde_json::from_str(&content).ok();
+        Err(Error::ResponseError(ResponseContent { status, content, entity }))
+    }
+}
+
+/// A short-lived presigned URL to upload a file straight to the object storage, without Base64 or the request body limit. Same write access as `uploadImage`. PUT the bytes to the URL with the same `Content-Type`, then call `completeImageUpload`. Fails with 501 when the file storage cannot sign URLs (`FILE_STORAGE=local`); use `uploadImage` then.
+pub async fn record_api_create_image_upload_url(configuration: &configuration::Configuration, params: RecordApiCreateImageUploadUrlParams) -> Result<models::ImageUploadUrlResponse, Error<RecordApiCreateImageUploadUrlError>> {
+
+    let uri_str = format!("{}/t/{tenantId}/records/{collectionId}/{recordId}/images/{fieldName}/upload-url", configuration.base_path, tenantId=crate::apis::urlencode(params.tenant_id), collectionId=crate::apis::urlencode(params.collection_id), recordId=crate::apis::urlencode(params.record_id), fieldName=crate::apis::urlencode(params.field_name));
+    let mut req_builder = configuration.client.request(reqwest::Method::POST, &uri_str);
+
+    if let Some(ref user_agent) = configuration.user_agent {
+        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
+    }
+    if let Some(param_value) = params.x_on_behalf_of {
+        req_builder = req_builder.header("X-On-Behalf-Of", param_value.to_string());
+    }
+    if let Some(ref apikey) = configuration.api_key {
+        let key = apikey.key.clone();
+        let value = match apikey.prefix {
+            Some(ref prefix) => format!("{} {}", prefix, key),
+            None => key,
+        };
+        req_builder = req_builder.header("X-Api-Key", value);
+    };
+    if let Some(ref token) = configuration.bearer_access_token {
+        req_builder = req_builder.bearer_auth(token.to_owned());
+    };
+    req_builder = req_builder.json(&params.image_upload_url_request);
+
+    let req = req_builder.build()?;
+    let resp = configuration.client.execute(req).await?;
+
+    let status = resp.status();
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream");
+    let content_type = super::ContentType::from(content_type);
+
+    if !status.is_client_error() && !status.is_server_error() {
+        let content = resp.text().await?;
+        match content_type {
+            ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
+            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::ImageUploadUrlResponse`"))),
+            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `models::ImageUploadUrlResponse`")))),
+        }
+    } else {
+        let content = resp.text().await?;
+        let entity: Option<RecordApiCreateImageUploadUrlError> = serde_json::from_str(&content).ok();
         Err(Error::ResponseError(ResponseContent { status, content, entity }))
     }
 }
@@ -693,6 +849,55 @@ pub async fn record_api_get_image(configuration: &configuration::Configuration, 
     } else {
         let content = resp.text().await?;
         let entity: Option<RecordApiGetImageError> = serde_json::from_str(&content).ok();
+        Err(Error::ResponseError(ResponseContent { status, content, entity }))
+    }
+}
+
+/// A short-lived presigned URL to GET a stored file directly (for `<audio>` / `<img>` and large files). Same read access as `getImage`. Fails with 501 when the file storage cannot sign URLs (`FILE_STORAGE=local`); use `getImage` then.
+pub async fn record_api_get_image_url(configuration: &configuration::Configuration, params: RecordApiGetImageUrlParams) -> Result<models::ImageUrlResponse, Error<RecordApiGetImageUrlError>> {
+
+    let uri_str = format!("{}/t/{tenantId}/records/{collectionId}/{recordId}/images/{fieldName}/url", configuration.base_path, tenantId=crate::apis::urlencode(params.tenant_id), collectionId=crate::apis::urlencode(params.collection_id), recordId=crate::apis::urlencode(params.record_id), fieldName=crate::apis::urlencode(params.field_name));
+    let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
+
+    if let Some(ref user_agent) = configuration.user_agent {
+        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
+    }
+    if let Some(param_value) = params.x_on_behalf_of {
+        req_builder = req_builder.header("X-On-Behalf-Of", param_value.to_string());
+    }
+    if let Some(ref apikey) = configuration.api_key {
+        let key = apikey.key.clone();
+        let value = match apikey.prefix {
+            Some(ref prefix) => format!("{} {}", prefix, key),
+            None => key,
+        };
+        req_builder = req_builder.header("X-Api-Key", value);
+    };
+    if let Some(ref token) = configuration.bearer_access_token {
+        req_builder = req_builder.bearer_auth(token.to_owned());
+    };
+
+    let req = req_builder.build()?;
+    let resp = configuration.client.execute(req).await?;
+
+    let status = resp.status();
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream");
+    let content_type = super::ContentType::from(content_type);
+
+    if !status.is_client_error() && !status.is_server_error() {
+        let content = resp.text().await?;
+        match content_type {
+            ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
+            ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::ImageUrlResponse`"))),
+            ContentType::Unsupported(unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{unknown_type}` content type response that cannot be converted to `models::ImageUrlResponse`")))),
+        }
+    } else {
+        let content = resp.text().await?;
+        let entity: Option<RecordApiGetImageUrlError> = serde_json::from_str(&content).ok();
         Err(Error::ResponseError(ResponseContent { status, content, entity }))
     }
 }

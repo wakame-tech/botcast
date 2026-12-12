@@ -6,8 +6,8 @@ import {
 	type CmsFile,
 	MAX_FILE_SIZE,
 	audioContentType,
-	fileToBase64,
 	type imageContentType,
+	uploadCmsFile,
 } from "@/lib/cms_client";
 import { cn } from "@/lib/utils";
 import { useQueryClient } from "@tanstack/react-query";
@@ -37,10 +37,7 @@ export type VoiceFileField = "ref_audio" | "sample" | "icon";
 /** 声のファイルのフィールドのアップロード・削除 (`/images/{field}`) */
 export function useVoiceFile(voiceId: string, field: VoiceFileField) {
 	const queryClient = useQueryClient();
-	const upload = $cms.useMutation(
-		"post",
-		"/t/{tenantId}/records/{collectionId}/{recordId}/images/{fieldName}",
-	);
+	const [isUploading, setUploading] = useState(false);
 	const remove = $cms.useMutation(
 		"delete",
 		"/t/{tenantId}/records/{collectionId}/{recordId}/images/{fieldName}",
@@ -67,21 +64,23 @@ export function useVoiceFile(voiceId: string, field: VoiceFileField) {
 			if (file.size > MAX_FILE_SIZE) {
 				return `ファイルが大きすぎます (上限 ${MAX_FILE_SIZE / 1024 / 1024}MB)`;
 			}
-			await upload.mutateAsync({
-				params: { path },
-				body: {
-					data: await fileToBase64(file),
-					content_type: contentType,
-					filename: file.name,
-				},
-			});
+			setUploading(true);
+			try {
+				await uploadCmsFile(
+					{ collectionId: "voices", recordId: voiceId, fieldName: field },
+					file,
+					contentType,
+				);
+			} finally {
+				setUploading(false);
+			}
 			await refresh();
 		},
 		remove: async () => {
 			await remove.mutateAsync({ params: { path } });
 			await refresh();
 		},
-		isUploading: upload.isPending,
+		isUploading,
 		isRemoving: remove.isPending,
 	};
 }
