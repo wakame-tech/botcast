@@ -15,7 +15,7 @@ pub(crate) fn use_work_dir(task_id: &Uuid) -> anyhow::Result<WorkDir> {
 }
 
 /// CMS の `jobs` を取って実行するループを起動する
-/// （`default`: 番組・エピソード、`interactive`: 声の試聴。枠を分けて試聴を待たせない）
+/// （`default`: 番組・エピソード、`interactive`: 声の試聴・世界の lint。枠を分けて待たせない）
 pub fn start_job_runner(provider: Arc<Provider>) {
     let worker_id = job_queue::worker_id_from_env();
     let tasks = Arc::new(job_queue::task_runner(
@@ -32,6 +32,15 @@ pub fn start_job_runner(provider: Arc<Provider>) {
             namespace: provider.tenant.clone(),
             ref_audios: Arc::new(RefAudioCache::default()),
             files: provider.cms.clone(),
+        },
+        crate::usecase::world_lint::LintWorldHandler {
+            worlds: crate::usecase::worlds::world_store_from_env().map(|store| {
+                Arc::new(crate::usecase::worlds::WorldAccess {
+                    records: provider.cms.clone(),
+                    store,
+                })
+            }),
+            linter: Arc::new(worldline_runner::WorldlineCli::from_env()),
         },
         provider.cms.clone(),
         worker_id,

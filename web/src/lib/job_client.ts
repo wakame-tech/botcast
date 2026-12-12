@@ -22,7 +22,15 @@ export type JobArgs =
 			generateAudio?: boolean;
 	  }
 	| { type: "generateEpisode"; podcastId: string }
-	| { type: "previewVoice"; voiceId: string; text?: string; count?: number };
+	| { type: "previewVoice"; voiceId: string; text?: string; count?: number }
+	| {
+			type: "lintWorld";
+			worldId: string;
+			changes?: (
+				| { op: "put"; path: string; body: string }
+				| { op: "delete"; path: string }
+			)[];
+	  };
 
 /** LLM のトークン数の合計（worker の `Usage`） */
 export interface TokenUsage {
@@ -54,8 +62,11 @@ export interface JobInfo {
 }
 
 /** 試聴は待たされないように専用の枠（worker の `INTERACTIVE_QUEUE`）で実行する */
+/** 待たせたくない短いジョブ（試聴・世界の lint）は interactive の枠で動かす */
 const queueOf = (args: JobArgs) =>
-	args.type === "previewVoice" ? "interactive" : "default";
+	args.type === "previewVoice" || args.type === "lintWorld"
+		? "interactive"
+		: "default";
 
 const jobsPath = { tenantId: CMS_TENANT, collectionId: "jobs" };
 

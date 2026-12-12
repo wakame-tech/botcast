@@ -1,0 +1,235 @@
+//! 番組の世界（worldline）の入口。
+//!
+//! - 持ち主と題名は CMS の `worlds`、ファイル（章と本文）は git の repo（本番は Cloudflare Artifacts、手元は bare repo）
+//! - repo の名前は `worlds` のレコード ID から [`repo_name`] で決める。ジョブの引数や持ち主が書ける項目からは受け取らない
+//!   （Cloudflare の API トークンは namespace の全 repo を開けるので、権限の境界は「持ち主として `worlds` を読めたか」だけ）
+//! - 世界を開く道はここの [`WorldAccess::open_as`] だけにする（ハンドラーごとに持ち主を確かめない）
+
+use super::cms_client::CmsClient;
+use async_trait::async_trait;
+use std::path::Path;
+use std::sync::Arc;
+use world::{copy_world, LintReport, Linter, WorldSnapshot, WorldStore};
+use world_artifacts::ArtifactsRemotes;
+use world_git::{GitWorldStore, LocalRemotes};
+
+pub(crate) const WORLDS: &str = "worlds";
+
+/// `worlds` のレコード ID から repo の名前を決める。ID の字種 `[A-Za-z0-9_:-]` の `:` を `.` にする
+/// （ID に `.` は無いので一対一。Artifacts の repo 名の規則: 先頭は英数字、以降は英数字と `.` `_` `-`）
+pub fn repo_name(world_id: &str) -> anyhow::Result<String> {
+    anyhow::ensure!(
+        super::voice_preview::is_valid_record_id(world_id),
+        "{world_id:?} is not a valid world id"
+    );
+    Ok(format!("w-{}", world_id.replace(':', ".")))
+}
+
+/// 世界の持ち主として `worlds` のレコードを読む窓口（本番は CMS、テストはフェイク）
+#[async_trait]
+pub(crate) trait WorldRecords: Send + Sync {
+    /// `owner` として読めたら、そのレコードの `owner_id`
+    async fn world_owner_as(&self, owner: &str, world_id: &str) -> anyhow::Result<Option<String>>;
+    /// `owner` の世界を作り、ID を返す
+    async fn create_world_as(&self, owner: &str, title: &str) -> anyhow::Result<String>;
+}
+
+#[async_trait]
+impl WorldRecords for CmsClient {
+    async fn world_owner_as(&self, owner: &str, world_id: &str) -> anyhow::Result<Option<String>> {
+        Ok(self
+            .get_record_as(WORLDS, world_id, owner)
+            .await?
+            .and_then(|r| r["owner_id"].as_str().map(str::to_string)))
+    }
+
+    async fn create_world_as(&self, owner: &str, title: &str) -> anyhow::Result<String> {
+        self.create_record_as(WORLDS, serde_json::json!({ "title": title }), Some(owner))
+            .await
+    }
+}
+
+/// 持ち主の確認を済ませた世界（repo の名前）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OpenWorld {
+    pub repo: String,
+}
+
+pub(crate) struct WorldAccess {
+    pub records: Arc<dyn WorldRecords>,
+    pub store: Arc<dyn WorldStore>,
+}
+
+impl WorldAccess {
+    /// `owner` の世界なら開く。無い・読めない・他人の世界はエラー（どれかは言わない）
+    pub(crate) async fn open_as(&self, owner: &str, world_id: &str) -> anyhow::Result<OpenWorld> {
+        let repo = repo_name(world_id)?;
+        // CMS の read: owner に加えて、持ち主を確かめる（管理者・サービスでも他人の世界は開かない）
+        let found = self.records.world_owner_as(owner, world_id).await?;
+        anyhow::ensure!(
+            found.as_deref() == Some(owner),
+            "世界が見つからないか、ジョブを積んだ人の世界ではありません"
+        );
+        Ok(OpenWorld { repo })
+    }
+
+    /// `owner` の世界を作る（`worlds` のレコードと、空の repo）
+    pub(crate) async fn create(&self, owner: &str, title: &str) -> anyhow::Result<String> {
+        let id = self.records.create_world_as(owner, title).await?;
+        self.store.create(&repo_name(&id)?).await?;
+        Ok(id)
+    }
+
+    pub(crate) async fn load(&self, world: &OpenWorld) -> anyhow::Result<WorldSnapshot> {
+        self.store.load(&world.repo).await
+    }
+}
+
+/// 環境変数から世界の置き場所を作る。
+/// `CLOUDFLARE_ACCOUNT_ID` と `CLOUDFLARE_API_TOKEN` があれば Artifacts、
+/// 無くて `WORLD_GIT_ROOT` があればそのディレクトリの bare repo（開発用）、どちらも無ければ `None`
+pub(crate) fn world_store_from_env() -> Option<Arc<dyn WorldStore>> {
+    if let Some(remotes) = ArtifactsRemotes::from_env() {
+        return Some(Arc::new(GitWorldStore::new(remotes)));
+    }
+    let root = std::env::var("WORLD_GIT_ROOT").ok()?;
+    Some(Arc::new(GitWorldStore::new(LocalRemotes::new(root))))
+}
+
+/// 世界のファイルを一時ディレクトリに書き出して lint する
+pub(crate) async fn lint_files(
+    linter: &dyn Linter,
+    files: &[world::WorldFile],
+) -> anyhow::Result<LintReport> {
+    let dir = tempfile::tempdir()?;
+    world_fs::write_snapshot(dir.path(), files).await?;
+    linter.lint(dir.path()).await
+}
+
+/// `world` コマンド（`src/bin/world.rs`）の中身。CMS と世界の置き場所は環境変数から
+pub mod cli {
+    use super::*;
+    use world_fs::FsWorldStore;
+    use worldline_runner::WorldlineCli;
+
+    fn access() -> anyhow::Result<WorldAccess> {
+        let store = world_store_from_env().ok_or_else(|| {
+            anyhow::anyhow!(
+                "世界の置き場所がありません（CLOUDFLARE_ACCOUNT_ID と CLOUDFLARE_API_TOKEN、または WORLD_GIT_ROOT）"
+            )
+        })?;
+        Ok(WorldAccess {
+            records: Arc::new(CmsClient::from_env()),
+            store,
+        })
+    }
+
+    /// `dir` を「親ディレクトリの store」と「世界の ID（ディレクトリ名）」に分ける
+    fn split(dir: &Path) -> anyhow::Result<(FsWorldStore, String)> {
+        let dir = dir.canonicalize()?;
+        let name = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| anyhow::anyhow!("bad dir {dir:?}"))?
+            .to_string();
+        let parent = dir
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("bad dir {dir:?}"))?;
+        Ok((FsWorldStore::new(parent), name))
+    }
+
+    /// ディレクトリの世界を `owner` の新しい世界にし、ID を返す
+    pub async fn import(dir: &Path, title: &str, owner: &str) -> anyhow::Result<String> {
+        let (fs, name) = split(dir)?;
+        // 章が 1 つも無いディレクトリ（世界でないもの）を黙って取り込まない
+        let source = fs.load(&name).await?;
+        anyhow::ensure!(
+            source.files.iter().any(|f| f.path.is_chapter()),
+            "{} has no chapters/*.pug",
+            dir.display()
+        );
+        let access = access()?;
+        let id = access.create(owner, title).await?;
+        let world = access.open_as(owner, &id).await?;
+        copy_world(&fs, &name, access.store.as_ref(), &world.repo).await?;
+        Ok(id)
+    }
+
+    /// `owner` の世界をディレクトリに写す（ディレクトリは既にあること）。写した版を返す
+    pub async fn export(world_id: &str, dir: &Path, owner: &str) -> anyhow::Result<String> {
+        let (fs, name) = split(dir)?;
+        let access = access()?;
+        let world = access.open_as(owner, world_id).await?;
+        let rev = copy_world(access.store.as_ref(), &world.repo, &fs, &name).await?;
+        Ok(rev.0)
+    }
+
+    /// `owner` の世界を lint する（ジョブ `lintWorld` と同じ道）。版と結果を返す
+    pub async fn lint(world_id: &str, owner: &str) -> anyhow::Result<(String, LintReport)> {
+        let access = access()?;
+        let world = access.open_as(owner, world_id).await?;
+        let snapshot = access.load(&world).await?;
+        let report = lint_files(&WorldlineCli::from_env(), &snapshot.files).await?;
+        Ok((snapshot.revision.0, report))
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    /// ID → 持ち主。`world_owner_as` は持ち主本人にだけ返す（CMS の read: owner と同じ）
+    #[derive(Default)]
+    pub(crate) struct FakeRecords(pub Mutex<HashMap<String, String>>);
+
+    #[async_trait]
+    impl WorldRecords for FakeRecords {
+        async fn world_owner_as(&self, owner: &str, id: &str) -> anyhow::Result<Option<String>> {
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .get(id)
+                .filter(|o| o.as_str() == owner)
+                .cloned())
+        }
+
+        async fn create_world_as(&self, owner: &str, _title: &str) -> anyhow::Result<String> {
+            let mut m = self.0.lock().unwrap();
+            let id = format!("w{}", m.len() + 1);
+            m.insert(id.clone(), owner.to_string());
+            Ok(id)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::FakeRecords;
+    use super::*;
+    use world::memory::MemoryWorldStore;
+
+    #[test]
+    fn repo_names_come_from_record_ids() {
+        assert_eq!(repo_name("abc123").unwrap(), "w-abc123");
+        assert_eq!(repo_name("worlds:abc").unwrap(), "w-worlds.abc");
+        assert!(repo_name("../x").is_err());
+        assert!(repo_name("").is_err());
+    }
+
+    #[tokio::test]
+    async fn only_the_owner_opens_a_world() {
+        let access = WorldAccess {
+            records: Arc::new(FakeRecords::default()),
+            store: Arc::new(MemoryWorldStore::default()),
+        };
+        let id = access.create("user:a", "世界").await.unwrap();
+        let world = access.open_as("user:a", &id).await.unwrap();
+        assert_eq!(world.repo, format!("w-{id}"));
+        assert!(access.load(&world).await.unwrap().files.is_empty());
+        assert!(access.open_as("user:b", &id).await.is_err());
+        assert!(access.open_as("user:a", "missing").await.is_err());
+    }
+}

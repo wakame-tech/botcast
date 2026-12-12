@@ -201,44 +201,56 @@ impl<R: GitRemotes> WorldStore for GitWorldStore<R> {
     }
 }
 
+/// 手元のディレクトリの bare repo（`<root>/<repo>.git`）を remote にする（開発・テスト用。Cloudflare なしで動かす）
+pub struct LocalRemotes {
+    root: std::path::PathBuf,
+    /// テスト用: 認証のトークン（file:// では使われない）
+    pub bearer: Option<String>,
+}
+
+impl LocalRemotes {
+    pub fn new(root: impl Into<std::path::PathBuf>) -> Self {
+        Self {
+            root: root.into(),
+            bearer: None,
+        }
+    }
+}
+
+#[async_trait]
+impl GitRemotes for LocalRemotes {
+    async fn create_repo(&self, repo: &str) -> anyhow::Result<()> {
+        let path = self.root.join(format!("{repo}.git"));
+        anyhow::ensure!(!path.exists(), "repo {repo} already exists");
+        tokio::fs::create_dir_all(&self.root).await?;
+        let out = Command::new("git")
+            .args(["init", "--quiet", "--bare", "-b", BRANCH])
+            .arg(&path)
+            .output()
+            .await?;
+        anyhow::ensure!(
+            out.status.success(),
+            "git init --bare failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+        Ok(())
+    }
+
+    async fn remote(&self, repo: &str, _write: bool) -> anyhow::Result<GitRemote> {
+        Ok(GitRemote {
+            url: format!("file://{}", self.root.join(format!("{repo}.git")).display()),
+            bearer: self.bearer.clone(),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
     use world::FilePath;
 
-    /// `root/<repo>.git` の bare repo を remote にする
-    struct BareRemotes {
-        root: PathBuf,
-        bearer: Option<String>,
-    }
-
-    #[async_trait]
-    impl GitRemotes for BareRemotes {
-        async fn create_repo(&self, repo: &str) -> anyhow::Result<()> {
-            let path = self.root.join(format!("{repo}.git"));
-            let out = Command::new("git")
-                .args(["init", "--quiet", "--bare", "-b", BRANCH])
-                .arg(&path)
-                .output()
-                .await?;
-            anyhow::ensure!(out.status.success(), "git init --bare failed");
-            Ok(())
-        }
-
-        async fn remote(&self, repo: &str, _write: bool) -> anyhow::Result<GitRemote> {
-            Ok(GitRemote {
-                url: format!("file://{}", self.root.join(format!("{repo}.git")).display()),
-                bearer: self.bearer.clone(),
-            })
-        }
-    }
-
-    fn store(root: &Path) -> GitWorldStore<BareRemotes> {
-        GitWorldStore::new(BareRemotes {
-            root: root.to_path_buf(),
-            bearer: None,
-        })
+    fn store(root: &Path) -> GitWorldStore<LocalRemotes> {
+        GitWorldStore::new(LocalRemotes::new(root))
     }
 
     fn put(path: &str, body: &str) -> Change {
@@ -340,10 +352,9 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let s = GitWorldStore::new(BareRemotes {
-            root: tmp.path().to_path_buf(),
-            bearer: Some("SECRET-TOKEN".to_string()),
-        })
+        let mut remotes = LocalRemotes::new(tmp.path());
+        remotes.bearer = Some("SECRET-TOKEN".to_string());
+        let s = GitWorldStore::new(remotes)
         .with_git(fake.display().to_string());
         let err = s.load("w-1").await.unwrap_err();
         assert!(!format!("{err:#}").contains("SECRET-TOKEN"));

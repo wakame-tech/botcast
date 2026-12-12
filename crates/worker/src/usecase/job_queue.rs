@@ -8,7 +8,7 @@
 //! | queue | ジョブ | 枠 |
 //! |---|---|---|
 //! | `default` | `generateAudio`・`generateScript`・`generateEpisode` | `WORKER_CONCURRENCY`（既定 2） |
-//! | `interactive` | `previewVoice`（声の試聴。wav をジョブのレコードの `output_*` に上げる） | 1。終わって 1 時間で消す |
+//! | `interactive` | `previewVoice`（声の試聴。wav をジョブのレコードの `output_*` に上げる）・`lintWorld`（世界の lint） | 1。終わって 1 時間で消す |
 //!
 //! 認可は CMS とハンドラーに寄せる。ジョブを作れるのはログインしたユーザーで、ジョブの `owner_id` はその人になる。
 //! ハンドラーは実行の前に、対象（エピソードの番組・番組・声）の持ち主がジョブの持ち主と同じことを確かめる
@@ -354,13 +354,20 @@ pub(crate) fn task_runner(
 /// `interactive` の queue（試聴）のランナー。終わったジョブは wav ごと 1 時間で消す
 pub(crate) fn interactive_runner(
     handler: PreviewVoiceHandler,
+    lint: super::world_lint::LintWorldHandler,
     store: Arc<dyn JobStore>,
     worker_id: String,
 ) -> JobRunner {
-    let handlers: HashMap<String, Arc<dyn JobHandler>> = HashMap::from([(
-        PREVIEW_VOICE.to_string(),
-        Arc::new(handler) as Arc<dyn JobHandler>,
-    )]);
+    let handlers: HashMap<String, Arc<dyn JobHandler>> = HashMap::from([
+        (
+            PREVIEW_VOICE.to_string(),
+            Arc::new(handler) as Arc<dyn JobHandler>,
+        ),
+        (
+            super::world_lint::LINT_WORLD.to_string(),
+            Arc::new(lint) as Arc<dyn JobHandler>,
+        ),
+    ]);
     JobRunner::new(store, handlers, worker_id, INTERACTIVE_QUEUE, 1)
         .with_retention(PREVIEW_RETENTION)
 }

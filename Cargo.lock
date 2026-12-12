@@ -6394,8 +6394,9 @@ dependencies = [
  "url",
  "uuid",
  "world",
- "world-cms",
+ "world-artifacts",
  "world-fs",
+ "world-git",
  "worldline-runner",
 ]
 

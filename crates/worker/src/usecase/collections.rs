@@ -38,32 +38,16 @@ fn worlds_access() -> Value {
     json!({ "read": "owner", "write": "owner" })
 }
 
-/// 世界のファイルのパス（`world::FilePath` と同じ規則。入れ子は不可）
-const WORLD_FILE_PATH_PATTERN: &str = r"^(chapters/[^/]+\.pug|text/[^/]+\.md)$";
-
-/// 世界（worldline）。`head` はファイルを書くたびに +1 する（保存は `version` の楽観ロック。`world-cms`）
+/// 世界（worldline）。持ち主と題名だけを持つ。ファイル（章と本文）は Cloudflare Artifacts の repo
+/// （名前はレコード ID から決める。`usecase::worlds::repo_name`）。repo の名前を項目に持たないのは、
+/// 持ち主が書ける項目にすると他人の repo を指せてしまうため
 pub(crate) fn worlds_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "title": { "type": "string", "minLength": 1 },
-            "head": { "type": "integer", "minimum": 0 }
+            "title": { "type": "string", "minLength": 1, "maxLength": 200 }
         },
-        "required": ["title", "head"],
-        "additionalProperties": false
-    })
-}
-
-/// 世界のファイル（`chapters/*.pug` の章と `text/*.md` の本文）
-pub(crate) fn world_files_schema(worlds_id: &str) -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "world_id": { "type": "string", "x-ref": worlds_id },
-            "path": { "type": "string", "pattern": WORLD_FILE_PATH_PATTERN, "maxLength": 200 },
-            "body": { "type": "string" }
-        },
-        "required": ["world_id", "path", "body"],
+        "required": ["title"],
         "additionalProperties": false
     })
 }
@@ -370,7 +354,7 @@ pub(crate) fn jobs_schema() -> Value {
                 "properties": {
                     "type": {
                         "type": "string",
-                        "enum": ["generateAudio", "generateScript", "generateEpisode", "previewVoice"]
+                        "enum": ["generateAudio", "generateScript", "generateEpisode", "previewVoice", "lintWorld"]
                     }
                 },
                 "required": ["type"]
@@ -410,8 +394,6 @@ pub(crate) async fn seed(cms: &CmsClient) -> anyhow::Result<()> {
         .await?;
     let worlds = cms
         .ensure_collection("worlds", worlds_schema(), worlds_access())
-        .await?;
-    cms.ensure_collection("world_files", world_files_schema(&worlds), worlds_access())
         .await?;
     let podcasts = cms
         .ensure_collection("podcasts", podcasts_schema(&scripts, &worlds), access())
@@ -788,35 +770,12 @@ mod tests {
     }
 
     #[test]
-    fn worlds_and_world_files_schemas() {
+    fn worlds_hold_only_a_title() {
         let w = worlds_schema();
-        assert!(valid(&w, json!({ "title": "世界", "head": 0 })));
-        assert!(!valid(&w, json!({ "head": 0 })));
-        assert!(!valid(&w, json!({ "title": "世界", "head": -1 })));
-
-        let f = world_files_schema("wc");
-        assert_eq!(f["properties"]["world_id"]["x-ref"], "wc");
-        assert!(valid(
-            &f,
-            json!({ "world_id": "w1", "path": "chapters/00-setting.pug", "body": "doctype xml" })
-        ));
-        assert!(valid(&f, json!({ "world_id": "w1", "path": "text/ep1.md", "body": "" })));
-        assert!(!valid(&f, json!({ "world_id": "w1", "path": "../x.pug", "body": "" })));
-        assert!(!valid(&f, json!({ "world_id": "w1", "path": "chapters/a.md", "body": "" })));
-        assert!(!valid(&f, json!({ "world_id": "w1", "path": "chapters/sub/a.pug", "body": "" })));
-    }
-
-    #[test]
-    fn world_cms_records_match_schemas() {
-        let file = world::WorldFile {
-            path: world::FilePath::new("text/ep1.md").unwrap(),
-            body: "# 第1回".to_string(),
-        };
-        assert!(valid(&worlds_schema(), world_cms::world_data("世界", 0)));
-        assert!(valid(
-            &world_files_schema("wc"),
-            world_cms::file_data("w1", &file)
-        ));
+        assert!(valid(&w, json!({ "title": "世界" })));
+        assert!(!valid(&w, json!({})));
+        // repo の名前などを足させない
+        assert!(!valid(&w, json!({ "title": "世界", "repo": "w-other" })));
     }
 
     #[test]

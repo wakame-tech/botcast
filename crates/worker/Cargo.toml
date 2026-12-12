@@ -10,7 +10,8 @@ audio_generator = { path = "../audio_generator" }
 agent-kit = { path = "../agent-kit" }
 world = { path = "../world" }
 world-fs = { path = "../world-fs" }
-world-cms = { path = "../world-cms" }
+world-git = { path = "../world-git" }
+world-artifacts = { path = "../world-artifacts" }
 worldline-runner = { path = "../worldline-runner" }
 tempfile = "3"
 anyhow = "1.0.86"
