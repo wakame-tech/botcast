@@ -1,6 +1,6 @@
 # アーキテクチャ
 
-C4 モデルで記述する。
+C4 モデルで記述する。botcast-cms は外部のシステムとして扱い、API・MCP の使い方だけを書く（中身は botcast-cms のリポジトリ）。
 
 ## Context
 
@@ -24,14 +24,14 @@ C4Context
 ```mermaid
 C4Container
   Person(user, "ユーザー")
-  System_Ext(cms, "botcast-cms", "Rust/Axum + SurrealDB")
+  System_Ext(cms, "botcast-cms", "データ・ファイル・認証・ジョブのレコード")
   System_Ext(claude, "Anthropic API")
   System_Ext(tts, "TTS エンジン", "VOICEVOX・AivisSpeech・Irodori-TTS-Server など")
+  Container_Ext(mcp, "botcast-cms MCP", "", "botcast-cms が配る MCP サーバー。worker が子プロセスで起動する")
 
   System_Boundary(b, "botcast") {
     Container(web, "web", "React + TanStack Router", "nginx で配信。worker は呼ばない")
     Container(worker, "worker", "Rust", "CMS の jobs を取って実行・定期実行同期（HTTP は持たない）")
-    Container(mcp, "botcast-cms MCP", "Node.js", "worker の子プロセス")
     ContainerDb(kafru, "kafru DB", "SurrealDB", "定期実行の cron")
     Container(otel, "otel-collector / Jaeger", "OpenTelemetry", "トレースを集めて見る")
   }
