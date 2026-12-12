@@ -4,7 +4,7 @@
 
 **Goal:** worldline の世界（`chapters/*.pug` と `text/*.md`）を、git の作業ツリーと botcast-cms のどちらにも同じ抽象（`WorldStore`）で読み書きでき、CMS の世界を `worldline lint` にかけられるようにする。
 
-**Architecture:** 型と trait だけの `world` crate を抽象化層にし、インフラ層の実装を crate に分ける: `world-fs`（git の作業ツリー。commit / push はしない）、`world-cms`（botcast-cms。生成物の `cms-client` を直接呼ぶ）、`worldline-runner`（`worldline` CLI の実行）。worker はこれらを組み合わせて、取り込み・書き出しの CLI（`world` バイナリ）とジョブ `lintWorld` を持つ。LLM のツールからは世界のコレクションを外す。
+**Architecture:** 型と trait だけの `world` crate を抽象化層にし、インフラ層の実装を crate に分ける: `world-fs`（git の作業ツリー。commit / push はしない）、`world-cms`（botcast-cms。生成物の `cms-client` を直接呼ぶ）、`worldline-runner`（`worldline` CLI の実行）。worker はこれらを組み合わせて、取り込み・書き出しの CLI（`world` バイナリ）とジョブ `lintWorld` を持つ。LLM のツールは読めるコレクションを許可リストで絞る。
 
 **Tech Stack:** Rust 2021、async-trait、tokio、cms-client（openapi-generator の生成物）、worldline 0.8.0 の CLI、clap
 
@@ -21,6 +21,9 @@
 - **版（`Revision`）は中身を問わない文字列。** CMS は `worlds` のレコードの `version`、作業ツリーは全ファイルの SHA-256。保存は「読んだ版のままなら書く」の楽観ロック
 - **持ち主は trait に出さない。** CMS の実装のコンストラクタで `X-On-Behalf-Of` を受ける
 - **`world-cms` は worker の `CmsClient` を使わない。** `CmsClient` は worker の `pub(crate)` で、worker がこの crate に依存するので逆向きは循環になる。collection の ID の解決・batch・`cms.request` の span は自前で持つ（`CmsClient` の切り出しは今回はしない）
+- **章は `chapters/` の直下、本文は `text/` の直下だけ。** worldline 0.8.0 は `chapters/` の下の入れ子のディレクトリを読まない（入れ子に違反の章を置いても lint は 0 件だった）。本文の置き場は設定の章の `chapter(text=…)`（既定 `text`）で変えられるが、`text` だけを扱う。store と lint が同じファイルの集まりを見るように、`FilePath` で入れ子とほかの置き場を弾く
+- **`worldline_version` は持たない。** 設計メモにあった `worlds.worldline_version` は、版ごとに保存を分ける仕組みが今は無いので落とす。代わりに worker の起動時に `worldline --version` をログに出す（無ければ warn）
+- **LLM のツールは許可リストで絞る。** 台本生成の LLM が読んでよいコレクションを `podcasts` / `episodes` / `mails` に限る（世界と、`lintWorld` のジョブが本文を持つ `jobs` を読ませない。閉じる側に倒す）
 - **lint の差は skill と同じ鍵で取る。** `{rule, sev, msg, data, facts（並べ替え）, who（並べ替え）}` の集合の差（worldline の `skill/SKILL.md`「PR の上で進める」の jq と同じ）
 
 ## ファイルの構成
@@ -28,7 +31,7 @@
 | ファイル | 役割 |
 |---|---|
 | `crates/world/src/lib.rs` | 公開する型と trait の再公開 |
-| `crates/world/src/path.rs` | `FilePath`（世界の中の相対パス。`chapters/**.pug` か `text/**.md`） |
+| `crates/world/src/path.rs` | `FilePath`（世界の中の相対パス。`chapters/*.pug` か `text/*.md`） |
 | `crates/world/src/store.rs` | `WorldFile` / `Revision` / `WorldSnapshot` / `Change` / `SaveError` / `WorldStore` / `apply_changes` / `copy_world` |
 | `crates/world/src/lint.rs` | `LintReport` / `LintCounts` / `LintDelta` / `delta` / `Linter` |
 | `crates/world/src/memory.rs` | `MemoryWorldStore`（feature `testing`。他の crate のテスト用） |
@@ -41,7 +44,7 @@
 | `crates/worker/src/usecase/world_lint.rs` | ジョブ `lintWorld` |
 | `crates/worker/src/usecase/job_queue.rs` / `worker.rs` | `lintWorld` を `interactive` のランナーに登録 |
 | `crates/agent-kit/src/mcp_client.rs` | ツールの呼び出しの前に弾く guard |
-| `crates/worker/src/usecase/mcp_client.rs` / `script_agent.rs` | 世界のコレクションを弾く guard を付ける |
+| `crates/worker/src/usecase/mcp_client.rs` / `script_agent.rs` | 読めるコレクションの許可リストの guard を付ける |
 | `deploy/selfhost/Dockerfile.worker` | `worldline` CLI を入れる |
 | `CLAUDE.md` / `ARCHITECTURE.md` / 設計メモ | 構成と約束を書く |
 
@@ -51,7 +54,7 @@
 
 ```pug
 doctype xml
-chapter(unit="initial" title="設定集")
+chapter(unit="initial" title="設定集" text="text")
   place#W(type="root" name="全世界")
     place#studio(type="site" name="スタジオ" hours="always")
   person#mio(name="澪")
@@ -128,8 +131,9 @@ use std::fmt;
 /// パスの長さの上限（バイト）
 pub const MAX_PATH_LEN: usize = 200;
 
-/// 世界の中のファイルの相対パス。`chapters/**.pug`（章）か `text/**.md`（本文）だけを許す。
-/// 絶対パス・`..`・`.`・空の要素・バックスラッシュは不可（書き出し先の外に書かせない）
+/// 世界の中のファイルの相対パス。`chapters/<名前>.pug`（章）か `text/<名前>.md`（本文）だけを許す。
+/// 入れ子は不可（worldline は `chapters/` の入れ子を読まないので、store と lint の見るファイルを揃える）。
+/// 絶対パス・`..`・`.`・空の要素・バックスラッシュも不可（書き出し先の外に書かせない）
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct FilePath(String);
@@ -182,7 +186,6 @@ mod tests {
     #[test]
     fn accepts_chapters_and_text() {
         assert!(FilePath::new("chapters/00-setting.pug").is_ok());
-        assert!(FilePath::new("chapters/sub/01.pug").is_ok());
         assert!(FilePath::new("text/ep1.md").is_ok());
         assert!(FilePath::new("chapters/00.pug").unwrap().is_chapter());
         assert!(!FilePath::new("text/ep1.md").unwrap().is_chapter());
@@ -201,6 +204,8 @@ mod tests {
             "text/a.pug",
             "settings.json",
             "chapters/.pug",
+            "chapters/sub/01.pug",
+            "text/sub/a.md",
         ] {
             assert!(FilePath::new(bad).is_err(), "{bad} should be rejected");
         }
@@ -266,8 +271,11 @@ Expected: FAIL（`not yet implemented` で panic）
             "text" => ".md",
             _ => return Err(err("must be under chapters/ or text/")),
         };
-        let file = parts[parts.len() - 1];
-        if parts.len() < 2 || !file.ends_with(ext) || file.len() == ext.len() {
+        if parts.len() != 2 {
+            return Err(err("must be directly under chapters/ or text/"));
+        }
+        let file = parts[1];
+        if !file.ends_with(ext) || file.len() == ext.len() {
             return Err(err("chapters/ needs .pug, text/ needs .md"));
         }
         Ok(Self(path))
@@ -900,7 +908,7 @@ tokio = { version = "1.39.3", features = ["fs", "macros", "rt-multi-thread", "sy
 //! 世界をディレクトリに置く [`WorldStore`]。
 //!
 //! - `root` の下の `<世界の ID>/` が 1 つの世界（worldline の世界のディレクトリ。git の作業ツリーでよい）
-//! - 読み書きするのは `chapters/**.pug` と `text/**.md` だけ。ほかのファイル（`.git`、設定など）には触れない
+//! - 読み書きするのは `chapters/*.pug` と `text/*.md` だけ。ほかのファイル（`.git`、設定など）には触れない
 //! - 版は全ファイルの `path` と本文の SHA-256。外で書き換えられていたら保存は衝突になる
 //! - commit・push はしない
 
@@ -937,7 +945,7 @@ pub fn revision_of(files: &[WorldFile]) -> Revision {
     todo!()
 }
 
-/// `dir` の下の `chapters/**.pug` と `text/**.md` を読む（`path` の順）
+/// `dir` の下の `chapters/*.pug` と `text/*.md` を読む（`path` の順）
 pub async fn read_files(dir: &Path) -> anyhow::Result<Vec<WorldFile>> {
     todo!()
 }
@@ -1082,29 +1090,22 @@ pub fn revision_of(files: &[WorldFile]) -> Revision {
 pub async fn read_files(dir: &Path) -> anyhow::Result<Vec<WorldFile>> {
     let mut files = Vec::new();
     for top in ["chapters", "text"] {
-        let mut stack = vec![dir.join(top)];
-        while let Some(d) = stack.pop() {
-            let mut entries = match tokio::fs::read_dir(&d).await {
-                Ok(e) => e,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(e.into()),
-            };
-            while let Some(entry) = entries.next_entry().await? {
-                let p = entry.path();
-                if entry.file_type().await?.is_dir() {
-                    stack.push(p);
-                    continue;
-                }
-                let rel = p
-                    .strip_prefix(dir)?
-                    .to_str()
-                    .ok_or_else(|| anyhow::anyhow!("non UTF-8 path {p:?}"))?
-                    .replace(std::path::MAIN_SEPARATOR, "/");
-                // chapters/ の .pug と text/ の .md 以外（README など）は世界のファイルでないので読まない
-                let Ok(path) = FilePath::new(rel) else { continue };
-                let body = tokio::fs::read_to_string(&p).await?;
-                files.push(WorldFile { path, body });
+        let mut entries = match tokio::fs::read_dir(dir.join(top)).await {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        };
+        while let Some(entry) = entries.next_entry().await? {
+            if !entry.file_type().await?.is_file() {
+                continue;
             }
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            // chapters/ の .pug と text/ の .md 以外（README、入れ子など）は世界のファイルでないので読まない
+            let Ok(path) = FilePath::new(format!("{top}/{name}")) else { continue };
+            let body = tokio::fs::read_to_string(entry.path()).await?;
+            files.push(WorldFile { path, body });
         }
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
@@ -1228,6 +1229,7 @@ tokio = { version = "1.39.3", features = ["macros", "process", "rt-multi-thread"
 
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
+use tracing::Instrument;
 use world::{LintExit, LintReport, Linter};
 
 pub struct WorldlineCli {
@@ -1320,13 +1322,14 @@ Expected: FAIL（`todo!()`）
 
 ```rust
     async fn lint(&self, dir: &Path) -> anyhow::Result<LintReport> {
+        // span の guard（`enter`）は await をまたげない（!Send）ので instrument で包む
         let span = tracing::info_span!("worldline.lint", exit_code = tracing::field::Empty);
-        let _enter = span.enter();
         let out = tokio::process::Command::new(&self.bin)
             .arg("lint")
             .arg(dir)
             .arg("--json")
             .output()
+            .instrument(span.clone())
             .await
             .map_err(|e| anyhow::anyhow!("failed to run {:?}: {e}", self.bin))?;
         let code = out.status.code();
@@ -1387,6 +1390,7 @@ git commit -m "feat(worldline-runner): worldline lint を実行する Linter"
         assert!(valid(&f, json!({ "world_id": "w1", "path": "text/ep1.md", "body": "" })));
         assert!(!valid(&f, json!({ "world_id": "w1", "path": "../x.pug", "body": "" })));
         assert!(!valid(&f, json!({ "world_id": "w1", "path": "chapters/a.md", "body": "" })));
+        assert!(!valid(&f, json!({ "world_id": "w1", "path": "chapters/sub/a.pug", "body": "" })));
     }
 
     #[test]
@@ -1411,8 +1415,8 @@ fn worlds_access() -> Value {
     json!({ "read": "owner", "write": "owner" })
 }
 
-/// 世界のファイルのパス（`world::FilePath` と同じ規則。`..` などは `world` crate が弾く）
-const WORLD_FILE_PATH_PATTERN: &str = r"^(chapters/([^/]+/)*[^/]+\.pug|text/([^/]+/)*[^/]+\.md)$";
+/// 世界のファイルのパス（`world::FilePath` と同じ規則。入れ子は不可）
+const WORLD_FILE_PATH_PATTERN: &str = r"^(chapters/[^/]+\.pug|text/[^/]+\.md)$";
 
 /// 世界（worldline）。`head` はファイルを書くたびに +1 する（保存は `version` の楽観ロック）
 pub(crate) fn worlds_schema() -> Value {
@@ -1427,7 +1431,7 @@ pub(crate) fn worlds_schema() -> Value {
     })
 }
 
-/// 世界のファイル（`chapters/**.pug` の章と `text/**.md` の本文）
+/// 世界のファイル（`chapters/*.pug` の章と `text/*.md` の本文）
 pub(crate) fn world_files_schema(worlds_id: &str) -> Value {
     json!({
         "type": "object",
@@ -1736,6 +1740,7 @@ impl CmsWorldStore {
                     x_on_behalf_of: self.owner.clone(),
                     eval: None,
                     input: None,
+                    vars: None,
                 },
             ),
         )
@@ -1771,6 +1776,10 @@ impl CmsWorldStore {
             )
             .await
             .map_err(cms_error)?;
+            // CMS が limit を切り詰めても欠けないように、空のページが返るまで読む
+            if page.is_empty() {
+                break;
+            }
             let n = page.len() as i32;
             for r in page {
                 let path = r.data["path"].as_str().unwrap_or_default().to_string();
@@ -1778,12 +1787,13 @@ impl CmsWorldStore {
                 let body = r.data["body"].as_str().unwrap_or_default().to_string();
                 out.push((r.id, WorldFile { path, body }));
             }
-            if n < PAGE {
-                break;
-            }
             offset += n;
         }
         out.sort_by(|a, b| a.1.path.cmp(&b.1.path));
+        // 同じ path のレコードが 2 件あると、どちらを書き換えるか決まらない
+        if let Some(w) = out.windows(2).find(|w| w[0].1.path == w[1].1.path) {
+            anyhow::bail!("world {world} has two records for {}", w[0].1.path);
+        }
         Ok(out)
     }
 }
@@ -1910,8 +1920,7 @@ impl WorldStore for CmsWorldStore {
 ```
 
 注意:
-- `BatchResponse` のフィールド名（`results` か）を `crates/cms-client/src/models/batch_response.rs` で確かめて合わせる
-- `RecordApiCreateParams` / `RecordApiReadParams` のフィールドは生成物に合わせる（`cargo check -p world-cms` で分かる）
+- `BatchResponse.results` は操作の順に 1 件ずつ（生成物で確認済み）。先頭が `worlds` の更新
 - batch の `collection_id` に REST のパスと同じ ID（接頭辞なし）を渡してよいかは Step 6 の結合テストで確かめる
 
 - [ ] **Step 5: ビルドを確かめる**
@@ -1970,10 +1979,12 @@ git commit -m "feat(world-cms): 世界を botcast-cms に置く WorldStore"
 //! 世界をディレクトリ（git の作業ツリー）と botcast-cms のあいだで写す。
 //!
 //! ```bash
-//! # 取り込み: ../worldline-worlds/sefiria を CMS の新しい世界にする（持ち主は user:xxxx）
-//! cargo run -p worker --bin world -- import ../worldline-worlds/sefiria --title セフィリア --owner user:xxxx
-//! # 書き出し: CMS の世界を ディレクトリに写す（ディレクトリの chapters/ と text/ は CMS と同じになる）
-//! cargo run -p worker --bin world -- export <world_id> ../worldline-worlds/sefiria --owner user:xxxx
+//! # 取り込み: ../worldline-fixtures/isekai を CMS の新しい世界にする（持ち主は user:xxxx）
+//! cargo run -p worker --bin world -- import ../worldline-fixtures/isekai --title 異世界 --owner user:xxxx
+//! # 書き出し: CMS の世界をディレクトリに写す（ディレクトリの chapters/ と text/ は CMS と同じになる）
+//! cargo run -p worker --bin world -- export <world_id> ./isekai-out --owner user:xxxx
+//! # lint: CMS の世界を一時ディレクトリに書き出して worldline lint（ジョブ lintWorld と同じ道）
+//! cargo run -p worker --bin world -- lint <world_id> --owner user:xxxx
 //! ```
 //!
 //! CMS の接続は worker と同じ環境変数（`CMS_URL` / `CMS_TENANT` / `API_KEY`）
@@ -1981,9 +1992,10 @@ git commit -m "feat(world-cms): 世界を botcast-cms に置く WorldStore"
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 use std::sync::Arc;
-use world::{copy_world, WorldStore};
+use world::{copy_world, Linter, WorldStore};
 use world_cms::{CmsConn, CmsWorldStore};
 use world_fs::FsWorldStore;
+use worldline_runner::WorldlineCli;
 
 #[derive(Parser)]
 struct Cli {
@@ -2009,6 +2021,12 @@ enum Command {
         #[arg(long)]
         owner: String,
     },
+    /// CMS の世界を lint する（指摘の数と、違反の一覧を出す）
+    Lint {
+        world_id: String,
+        #[arg(long)]
+        owner: String,
+    },
 }
 
 /// `dir` を「親ディレクトリの store」と「世界の ID（ディレクトリ名）」に分ける
@@ -2030,6 +2048,13 @@ async fn main() -> anyhow::Result<()> {
     match cli.command {
         Command::Import { dir, title, owner } => {
             let (fs, name) = split(&dir)?;
+            // 章が 1 つも無いディレクトリ（世界でないもの）を黙って取り込まない
+            let source = fs.load(&name).await?;
+            anyhow::ensure!(
+                source.files.iter().any(|f| f.path.is_chapter()),
+                "{} has no chapters/*.pug",
+                dir.display()
+            );
             let cms = CmsWorldStore::new(conn, Some(owner));
             let id = cms.create(&title).await?;
             let rev = copy_world(&fs, &name, &cms, &id).await?;
@@ -2041,6 +2066,23 @@ async fn main() -> anyhow::Result<()> {
             let cms = CmsWorldStore::new(conn, Some(owner));
             let rev = copy_world(&cms, &world_id, &fs, &name).await?;
             println!("exported world {world_id} to {} (revision {})", dir.display(), rev.0);
+        }
+        Command::Lint { world_id, owner } => {
+            let cms = CmsWorldStore::new(conn, Some(owner));
+            let snapshot = cms.load(&world_id).await?;
+            let tmp = tempfile::tempdir()?;
+            world_fs::write_snapshot(tmp.path(), &snapshot.files).await?;
+            let report = WorldlineCli::from_env().lint(tmp.path()).await?;
+            let c = report.counts();
+            println!(
+                "revision {}: {:?} ({} error, {} warn, {} unknown)",
+                snapshot.revision.0, report.exit, c.error, c.warn, c.unknown
+            );
+            for d in report.json["diags"].as_array().into_iter().flatten() {
+                if d["sev"] != "unknown" {
+                    println!("{} {} {}", d["sev"], d["rule"], d["msg"]);
+                }
+            }
         }
     }
     Ok(())
@@ -2063,9 +2105,10 @@ mkdir "$TMPDIR/tiny-out"
 cargo run -p worker --bin world -- export <表示された world_id> "$TMPDIR/tiny-out" --owner "$CMS_TEST_OWNER"
 diff -r crates/world/tests/fixtures/tiny "$TMPDIR/tiny-out"
 worldline lint "$TMPDIR/tiny-out"
+cargo run -p worker --bin world -- lint <world_id> --owner "$CMS_TEST_OWNER"
 ```
 
-Expected: `diff` が何も出さない。lint が `0 error, 0 warn, 0 unknown`。もう一つ、手元の大きな世界（`~/dev/worldline-fixtures/isekai`）でも往復し、`worldline lint --json` の結果が元のディレクトリと同じになることを `diff <(worldline lint A --json) <(worldline lint B --json)` で確かめる（章を読む順がファイル名の順であることもここで分かる）
+Expected: `diff` が何も出さない。lint が 2 回とも `0 error, 0 warn, 0 unknown`（`world lint` は `revision …: Clean (0 error, 0 warn, 0 unknown)`）。もう一つ、手元の大きな世界（`~/dev/worldline-fixtures/isekai`）でも往復し、`worldline lint --json` の結果が元のディレクトリと同じになることを `diff <(worldline lint A --json) <(worldline lint B --json)` で確かめる（章を読む順がファイル名の順であることもここで分かる）
 
 - [ ] **Step 4: Commit**
 
@@ -2253,7 +2296,7 @@ mod tests {
 
 `usecase/mod.rs` に `pub(crate) mod world_lint;` を足す。
 
-`JobData::from_value` の引数の形（必須の項目）と `JobOutput` が `Default` か を `crates/agent-kit/src/jobs.rs` で確かめ、テストの JSON を合わせる。
+（`JobData::from_value` は `status` だけが必須で、`queue` が無ければ `default`。`JobOutput` は `Default` を持つ。どちらも `crates/agent-kit/src/jobs.rs` で確認済み）
 
 - [ ] **Step 2: 失敗を確かめる**
 
@@ -2319,12 +2362,11 @@ use world_cms::{CmsConn, CmsWorldStore};
 #[async_trait]
 impl WorldOwners for CmsClient {
     async fn world_owner(&self, world_id: &str) -> anyhow::Result<Option<String>> {
-        // サービスとして読む（持ち主を確かめるため）。無ければ None
-        match self.get_record_as_service(world_cms::WORLDS, world_id).await {
-            Ok(record) => Ok(record["owner_id"].as_str().map(str::to_string)),
-            Err(e) if format!("{e:#}").contains("404") => Ok(None),
-            Err(e) => Err(e),
-        }
+        // サービスとして読む（持ち主を確かめるため）。404 は `None`（`get_record_as_service` が返す）
+        Ok(self
+            .get_record_as_service(world_cms::WORLDS, world_id)
+            .await?
+            .and_then(|record| record["owner_id"].as_str().map(str::to_string)))
     }
 }
 
@@ -2337,8 +2379,6 @@ impl WorldStores for CmsWorldStores {
     }
 }
 ```
-
-（`get_record_as_service` の戻り値の形と、無いときのエラーを `cms_client.rs:145` で確かめて合わせる。404 を文字列で見るのが不格好なら、`get_record_as_service` が `Option` を返す版を足す）
 
 `job_queue.rs` の `interactive_runner` に `lintWorld` を足す:
 
@@ -2358,7 +2398,48 @@ pub(crate) fn interactive_runner(
 }
 ```
 
-積むときの queue を決めている所（`grep -n "INTERACTIVE_QUEUE\|previewVoice" -r crates/worker/src web/src`）で、`lintWorld` も `interactive` にする。
+`interactive_runner` を呼んでいるのは `worker.rs` だけ（テストは `JobRunner::new` を直接使う）。
+
+**ジョブの種類を CMS と web に足す。** `jobs` のスキーマが種類を列挙しているので、足さないと作成が 400 になる。
+
+`collections.rs` の `jobs_schema` の `args.type` の `enum`:
+
+```rust
+                        "enum": ["generateAudio", "generateScript", "generateEpisode", "previewVoice", "lintWorld"]
+```
+
+`collections.rs` の `mod tests` に足す:
+
+```rust
+    #[test]
+    fn jobs_accept_lint_world() {
+        let s = jobs_schema();
+        assert!(valid(
+            &s,
+            json!({ "args": { "type": "lintWorld", "worldId": "w1" }, "status": "queued", "queue": "interactive" })
+        ));
+    }
+```
+
+（`jobs_schema` の名前と引数は `grep -n "fn jobs_schema" crates/worker/src/usecase/collections.rs` のとおりに合わせる）
+
+queue は積む側が決める（web は `web/src/lib/job_client.ts` の `queueOf`）。`lintWorld` を `default` に積むと、`default` のランナーは種類を知らないので `failed`（「知らない種類」）になる。web の型と queue を足す:
+
+```ts
+	| { type: "previewVoice"; voiceId: string; text?: string; count?: number }
+	| { type: "lintWorld"; worldId: string; changes?: ({ op: "put"; path: string; body: string } | { op: "delete"; path: string })[] };
+```
+
+```ts
+/** 試聴と世界の lint は待たされないように専用の枠（worker の `INTERACTIVE_QUEUE`）で実行する */
+const queueOf = (args: JobArgs) =>
+	args.type === "previewVoice" || args.type === "lintWorld" ? "interactive" : "default";
+```
+
+Run: `cd web && npm run check`
+Expected: PASS
+
+CLAUDE.md の「ジョブ」の `args.type` の一覧と queue の説明に `lintWorld` を足す。
 
 `worker.rs` の `start_job_runner` で渡す:
 
@@ -2366,11 +2447,23 @@ pub(crate) fn interactive_runner(
         job_queue::PreviewVoiceHandler { /* 今のまま */ },
         crate::usecase::world_lint::LintWorldHandler {
             owners: provider.cms.clone(),
+            // 起動時に版をログに出す（下の `log_worldline_version`）
             stores: Arc::new(crate::usecase::world_lint::CmsWorldStores(Arc::new(
                 world_cms::CmsConn::from_env(),
             ))),
             linter: Arc::new(worldline_runner::WorldlineCli::from_env()),
         },
+```
+
+`worker.rs` の `start_job_runner` の先頭に足す（worldline が無くても worker は動かす。`lintWorld` だけが失敗する）:
+
+```rust
+    tokio::spawn(async {
+        match worldline_runner::WorldlineCli::from_env().version().await {
+            Ok(v) => tracing::info!(worldline.version = %v, "worldline CLI found"),
+            Err(e) => tracing::warn!("worldline CLI not available (lintWorld will fail): {e:#}"),
+        }
+    });
 ```
 
 - [ ] **Step 6: 全体を確かめる**
@@ -2381,55 +2474,100 @@ Expected: PASS
 - [ ] **Step 7: Commit**
 
 ```bash
-git add crates/worker
+git add crates/worker web/src/lib/job_client.ts CLAUDE.md
 git commit -m "feat(worker): 世界の lint のジョブ lintWorld（保存せずに変更を試す）"
 ```
 
-### Task 10: LLM のツールから世界を外す
+### Task 10: LLM が読めるコレクションを許可リストで絞る
 
 **Files:**
 - Modify: `crates/agent-kit/src/mcp_client.rs`
 - Modify: `crates/worker/src/usecase/mcp_client.rs`
 - Modify: `crates/worker/src/usecase/script_agent.rs`
 
-台本生成の LLM は、番組の持ち主の代理で CMS の読み取りツールを持つ。`world_files` は持ち主のものなので、弾かないと LLM が裏設定ごと読める。`RecordApi_referencedBy` で `worlds` のレコードから辿る道もあるので、`collectionId` が世界のコレクションの呼び出しはどのツールでも弾く。`world_files` が `x-ref` で指すのは `worlds` だけなので、ほかのレコードの `referencedBy` からは `world_files` に届かない（この前提をテストに残す）。
+台本生成の LLM は、番組の持ち主の代理で CMS の読み取りツールを持つ。持ち主が読めるものは全部読めるので、`world_files`（裏設定）と、`lintWorld` のジョブ（`args.changes` に章の本文、`result` の指摘に事実の本文を持つ `jobs`）にも届く。断るコレクションを並べる方式は、増えたときに漏れるので、**読んでよいコレクション（`podcasts` / `episodes` / `mails`）の許可リスト**にする。
+
+- `collectionId`（パス）があるツールは、それが許可リストに無ければ断る
+- `RecordApi_referencedBy` は、結果を絞る `collection_id` を必須にし、それも許可リストに無ければ断る（指定しないと、指しているレコードをコレクションを問わず返すため）
+- `collectionId` の無いツール（`CollectionApi_list`。コレクションの名前とスキーマだけ）は通す
 
 - [ ] **Step 1: agent-kit に guard を足す（失敗するテスト）**
 
-`agent-kit/src/mcp_client.rs` の `McpClient` に足す:
+`agent-kit/src/mcp_client.rs` に足す:
 
 ```rust
-/// ツールを呼ぶ前に引数を見て、断るならその理由を返す（LLM にはツールのエラーとして返す）
-pub type ToolGuard = Arc<dyn Fn(&str, &Value) -> Option<String> + Send + Sync>;
+/// ツールを呼ぶ前に名前と引数を見て、断るならその理由を返す（LLM にはツールのエラーとして返す）
+pub type ToolGuard = std::sync::Arc<dyn Fn(&str, &Value) -> Option<String> + Send + Sync>;
+
+/// guard が断れば、ツールのエラーとして返す本文
+fn denied(guard: Option<&ToolGuard>, name: &str, arguments: &Value) -> Option<String> {
+    guard.and_then(|g| g(name, arguments))
+}
 ```
 
-`McpClient` に `guard: Option<ToolGuard>` を足し（`spawn` では `None`）、`pub fn with_guard(mut self, guard: ToolGuard) -> Self` を足す。`call_tool_inner` の先頭で:
+`McpClient` に `guard: Option<ToolGuard>` を足し（`spawn` では `None`）、足す:
 
 ```rust
-        if let Some(reason) = self.guard.as_ref().and_then(|g| g(&name, &arguments)) {
+    /// ツールを呼ぶ前の guard を付ける
+    pub fn with_guard(mut self, guard: ToolGuard) -> Self {
+        self.guard = Some(guard);
+        self
+    }
+```
+
+`call_tool_inner` の先頭（`merge_args` の前。LLM の引数を見る）に足す:
+
+```rust
+        if let Some(reason) = denied(self.guard.as_ref(), &name, &arguments) {
             return Ok((reason, true));
         }
 ```
 
-（`Arc` と `Value` の import を確かめる。guard はツールを呼ばないので、span には `mcp.tool.is_error = true` だけが付く）
+`mod tests` に足す:
 
-テストは agent-kit に子プロセス無しで回す形が無ければ、guard の判定を純粋な関数にして worker 側でテストする（Step 2）。
+```rust
+    #[test]
+    fn denied_uses_guard_and_passes_without_one() {
+        let guard: ToolGuard = std::sync::Arc::new(|name: &str, _args: &Value| {
+            (name == "secret").then(|| "no".to_string())
+        });
+        assert_eq!(denied(Some(&guard), "secret", &Value::Null), Some("no".to_string()));
+        assert_eq!(denied(Some(&guard), "ok", &Value::Null), None);
+        assert_eq!(denied(None, "secret", &Value::Null), None);
+    }
+```
+
+（`call_tool_inner` を子プロセス無しで呼ぶ仕組みは agent-kit に無いので、判定は `denied` で確かめ、呼び出しへのつなぎは Step 5 の結合テストで確かめる）
+
+Run: `cargo test -p agent-kit denied`
+Expected: PASS
 
 - [ ] **Step 2: worker の guard を書く（失敗するテスト）**
 
 `worker/src/usecase/mcp_client.rs` に足す:
 
 ```rust
-/// LLM に読ませないコレクション（世界の裏設定）の ID を指す呼び出しを断る
-pub(crate) fn deny_collections(blocked: Vec<String>) -> agent_kit::mcp_client::ToolGuard {
-    std::sync::Arc::new(move |_name: &str, args: &Value| {
-        let hit = ["collectionId", "collection_id"].iter().any(|k| {
-            args[*k]
+/// 台本生成の LLM が読んでよいコレクションの名前
+pub(crate) const LLM_READABLE_COLLECTIONS: &[&str] = &["podcasts", "episodes", "mails"];
+
+/// `allowed`（コレクションの ID）以外を指す呼び出しを断る guard。
+/// `RecordApi_referencedBy` は結果のコレクション（`collection_id`）も許可リストに入っていること
+pub(crate) fn allow_collections(allowed: Vec<String>) -> agent_kit::mcp_client::ToolGuard {
+    std::sync::Arc::new(move |name: &str, args: &Value| {
+        let ok = |key: &str| {
+            args[key]
                 .as_str()
                 .map(|c| c.strip_prefix("collection:").unwrap_or(c))
-                .is_some_and(|c| blocked.iter().any(|b| b == c))
-        });
-        hit.then(|| "このコレクションは読めません".to_string())
+                .is_some_and(|c| allowed.iter().any(|a| a == c))
+        };
+        let path_ok = args.get("collectionId").is_none() || ok("collectionId");
+        let refs_ok = name != "RecordApi_referencedBy" || ok("collection_id");
+        (!(path_ok && refs_ok)).then(|| {
+            format!(
+                "このコレクションは読めません（読めるのは {} だけ）",
+                LLM_READABLE_COLLECTIONS.join(" / ")
+            )
+        })
     })
 }
 ```
@@ -2438,57 +2576,93 @@ pub(crate) fn deny_collections(blocked: Vec<String>) -> agent_kit::mcp_client::T
 
 ```rust
     #[test]
-    fn guard_denies_world_collections_only() {
-        let g = deny_collections(vec!["wc".to_string(), "wf".to_string()]);
-        assert!(g("RecordApi_list", &serde_json::json!({ "collectionId": "wf" })).is_some());
-        assert!(g("RecordApi_read", &serde_json::json!({ "collectionId": "collection:wc", "recordId": "r" })).is_some());
-        assert!(g("RecordApi_referencedBy", &serde_json::json!({ "collectionId": "ep", "recordId": "r", "collection_id": "wf" })).is_some());
-        assert!(g("RecordApi_list", &serde_json::json!({ "collectionId": "ep" })).is_none());
-    }
-
-    #[test]
-    fn world_files_only_reference_worlds() {
-        // referencedBy で world_files に届くのは worlds のレコードからだけ（worlds は guard で断る）
-        let s = crate::usecase::collections::world_files_schema("wc");
-        let refs: Vec<&str> = s["properties"]
-            .as_object()
-            .unwrap()
-            .values()
-            .filter_map(|p| p["x-ref"].as_str())
-            .collect();
-        assert_eq!(refs, vec!["wc"]);
+    fn guard_allows_only_listed_collections() {
+        let g = allow_collections(vec!["p".to_string(), "e".to_string(), "m".to_string()]);
+        let j = |v: serde_json::Value| v;
+        assert!(g("RecordApi_list", &j(serde_json::json!({ "collectionId": "e" }))).is_none());
+        assert!(g("RecordApi_read", &j(serde_json::json!({ "collectionId": "collection:p", "recordId": "r" }))).is_none());
+        assert!(g("CollectionApi_list", &j(serde_json::json!({}))).is_none());
+        // 世界・ジョブ・知らないコレクションは断る
+        assert!(g("RecordApi_list", &j(serde_json::json!({ "collectionId": "world_files_id" }))).is_some());
+        assert!(g("RecordApi_list", &j(serde_json::json!({ "collectionId": "jobs_id" }))).is_some());
+        // referencedBy は結果のコレクションの指定が要る
+        assert!(g("RecordApi_referencedBy", &j(serde_json::json!({ "collectionId": "p", "recordId": "r" }))).is_some());
+        assert!(g("RecordApi_referencedBy", &j(serde_json::json!({ "collectionId": "p", "recordId": "r", "collection_id": "e" }))).is_none());
+        assert!(g("RecordApi_referencedBy", &j(serde_json::json!({ "collectionId": "p", "recordId": "r", "collection_id": "jobs_id" }))).is_some());
     }
 ```
 
-Run: `cargo test -p worker guard_denies world_files_only`
-Expected: 実装前は `deny_collections` が無くて FAIL、実装後 PASS
+Run: `cargo test -p worker guard_allows`
+Expected: 実装前は `allow_collections` が無くて FAIL、実装後 PASS
 
 - [ ] **Step 3: 台本生成でつなぐ**
 
-`cms_mcp_client` の引数に `blocked_collections: Vec<String>` を足し、最後を `McpClient::spawn(command, fixed_args).await.map(|c| c.with_guard(deny_collections(blocked_collections)))` にする。
+`cms_mcp_client` の引数に `allowed_collections: Option<Vec<String>>` を足し（`None` は絞らない。結合テスト用）、最後を次にする:
+
+```rust
+    let client = McpClient::spawn(command, fixed_args).await?;
+    Ok(match allowed_collections {
+        Some(ids) => client.with_guard(allow_collections(ids)),
+        None => client,
+    })
+```
 
 `script_agent.rs` の `prepare` で ID を引いて渡す:
 
 ```rust
-        let blocked = vec![
-            self.cms.collection_id("worlds").await?,
-            self.cms.collection_id("world_files").await?,
-        ];
-        let mcp_client = cms_mcp_client(&mcp_cmd, &mcp_args, owner, blocked)
+        let mut allowed = Vec::new();
+        for name in super::mcp_client::LLM_READABLE_COLLECTIONS {
+            allowed.push(self.cms.collection_id(name).await?);
+        }
+        let mcp_client = cms_mcp_client(&mcp_cmd, &mcp_args, owner, Some(allowed))
 ```
 
-ほかの `cms_mcp_client` の呼び出し（`mcp_client.rs` の結合テスト）は `vec![]` を渡す。
+ほかの `cms_mcp_client` の呼び出し（`mcp_client.rs` の結合テスト 3 か所）は `None` を渡す。
+
+システムプロンプト（`task_service.rs` の `script_system_prompt`）の「MCPツール（読み取り専用）で番組・エピソード・前回のエピソード・お便りなどを読み」はそのままでよい（読めるものと一致する）。
 
 - [ ] **Step 4: 確かめる**
 
 Run: `cargo test -p agent-kit && cargo test -p worker && cargo clippy --workspace -- -D warnings`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [ ] **Step 5: 実物の MCP で断られることを確かめる**
+
+`mcp_client.rs` の結合テスト（`mcp_` で始まる `#[ignore]` のもの）の隣に足す:
+
+```rust
+    #[tokio::test]
+    #[ignore = "needs MCP_SERVER_ARGS and a running botcast-cms"]
+    async fn mcp_guard_denies_world_files() {
+        let args_str = std::env::var("MCP_SERVER_ARGS").expect("MCP_SERVER_ARGS is not set");
+        let args: Vec<&str> = args_str.split_whitespace().collect();
+        let cms = crate::usecase::cms_client::CmsClient::from_env();
+        let episodes = cms.collection_id("episodes").await.unwrap();
+        let files = cms.collection_id("world_files").await.unwrap();
+        let client = cms_mcp_client("node", &args, &test_owner(), Some(vec![episodes.clone()]))
+            .await
+            .unwrap();
+        let denied = client
+            .call_tool("RecordApi_list", serde_json::json!({ "collectionId": files }))
+            .await
+            .unwrap();
+        assert!(denied.contains("読めません"), "{denied}");
+        client
+            .call_tool("RecordApi_list", serde_json::json!({ "collectionId": episodes }))
+            .await
+            .unwrap();
+        client.close().await.unwrap();
+    }
+```
+
+Run: `MCP_SERVER_ARGS=.../mcp/build/index.js CMS_URL=... CMS_TENANT=... API_KEY=... CMS_TEST_OWNER=user:xxxx cargo test -p worker -- --ignored mcp_guard`
+Expected: PASS。立てられなければ実行していないことを PR に書く
+
+- [ ] **Step 6: Commit**
 
 ```bash
 git add crates/agent-kit crates/worker
-git commit -m "feat: 台本生成の LLM のツールから世界のコレクションを外す"
+git commit -m "feat: 台本生成の LLM が読めるコレクションを podcasts / episodes / mails に絞る"
 ```
 
 ### Task 11: worker のイメージに worldline を入れる
@@ -2559,7 +2733,7 @@ git commit -m "build(worker): イメージに worldline の CLI を入れる"
 - `world-cms` は worker の `CmsClient` を使わず `cms-client` を直接呼ぶ（worker が依存する側なので）。span は同じ `cms.request`
 - 取り込み・書き出し: `cargo run -p worker --bin world -- import <dir> --title <t> --owner user:xxxx` / `export <world_id> <dir> --owner user:xxxx`
 - ジョブ `lintWorld`（queue `interactive`。`{ worldId, changes? }`）: 世界を一時ディレクトリに書き出して lint し、`changes` を当てた写しとの指摘の差（skill と同じ鍵）を `result` に書く。保存しない
-- 台本生成の LLM のツールは `worlds` / `world_files` を指す呼び出しを断る（`mcp_client.rs` の `deny_collections`）
+- 台本生成の LLM が MCP で読めるのは `podcasts` / `episodes` / `mails` だけ（`mcp_client.rs` の `LLM_READABLE_COLLECTIONS` と `allow_collections`。世界と `jobs` に届かせない）
 - 環境変数: `WORLDLINE_BIN`（worker）。イメージには worldline（`WORLDLINE_TAG`、既定 v0.8.0）をビルド時の secret `worldline_token` で入れる
 ```
 
@@ -2586,6 +2760,5 @@ git commit -m "docs: 世界の保存の crate と約束を書く"
 ## 確かめること（実装の途中で）
 
 - `serde_json` の `preserve_order` が有効な crate が無いか（Task 3 の鍵の文字列化）
-- batch の `collection_id` に REST と同じ ID を渡してよいか、`BatchResponse` のフィールド名（Task 7）
+- batch の `collection_id` に REST と同じ ID を渡してよいか（Task 7 の結合テスト）
 - 取り込んだ世界の `worldline lint --json` が元のディレクトリと同じか（Task 8。章を読む順もここで分かる）
-- `JobData::from_value` の必須の項目、`JobOutput` の `Default`（Task 9 のテスト）
