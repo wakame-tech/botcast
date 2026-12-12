@@ -66,6 +66,30 @@ impl Linter for WorldlineCli {
     }
 }
 
+#[async_trait]
+impl world::Snapshotter for WorldlineCli {
+    async fn snapshot(&self, dir: &Path) -> anyhow::Result<serde_json::Value> {
+        let span = tracing::info_span!("worldline.snapshot", exit_code = tracing::field::Empty);
+        let out = tokio::process::Command::new(&self.bin)
+            .arg("snapshot")
+            .arg(dir)
+            .arg("--json")
+            .output()
+            .instrument(span.clone())
+            .await
+            .map_err(|e| anyhow::anyhow!("failed to run {:?}: {e}", self.bin))?;
+        span.record("exit_code", out.status.code().unwrap_or(-1));
+        anyhow::ensure!(
+            out.status.success(),
+            "worldline snapshot failed ({:?}): {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout)
+            .map_err(|e| anyhow::anyhow!("worldline snapshot --json is not JSON: {e}"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,6 +120,24 @@ mod tests {
         assert_eq!(broken.exit, LintExit::Violations);
         assert_eq!(broken.counts().error, 1);
         assert!(world::delta(&clean, &broken).adds_violation());
+    }
+
+    /// `world` の文脈のテストが使う JSON（`tests/fixtures/radio.*.json`）が、今の worldline の出力と同じこと。
+    /// 違えば worldline の版が変わったので、JSON を出し直して文脈のテストを見直す
+    #[tokio::test]
+    #[ignore = "needs the worldline CLI"]
+    async fn radio_fixture_outputs_match_saved_json() {
+        use world::Snapshotter;
+        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../world/tests/fixtures");
+        let cli = WorldlineCli::from_env();
+        let read = |name: &str| -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(base.join(name)).unwrap()).unwrap()
+        };
+        let report = cli.lint(&base.join("radio")).await.unwrap();
+        assert_eq!(report.exit, LintExit::Clean);
+        assert_eq!(report.json, read("radio.lint.json"));
+        let snapshot = cli.snapshot(&base.join("radio")).await.unwrap();
+        assert_eq!(snapshot, read("radio.snapshot.json"));
     }
 
     #[tokio::test]

@@ -120,6 +120,12 @@ pub trait Linter: Send + Sync {
     async fn lint(&self, dir: &Path) -> anyhow::Result<LintReport>;
 }
 
+/// 世界の記録と事実（`worldline snapshot --json`）を出す
+#[async_trait::async_trait]
+pub trait Snapshotter: Send + Sync {
+    async fn snapshot(&self, dir: &std::path::Path) -> anyhow::Result<serde_json::Value>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

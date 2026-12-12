@@ -45,7 +45,9 @@ pub(crate) fn worlds_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "title": { "type": "string", "minLength": 1, "maxLength": 200 }
+            "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+            // 世界の時刻を読むタイムゾーン（IANA 名。無ければ Asia/Tokyo）。worldline の時刻はゾーンなしの現地時刻
+            "timezone": { "type": "string", "minLength": 1, "maxLength": 64 }
         },
         "required": ["title"],
         "additionalProperties": false
@@ -773,6 +775,10 @@ mod tests {
     fn worlds_hold_only_a_title() {
         let w = worlds_schema();
         assert!(valid(&w, json!({ "title": "世界" })));
+        assert!(valid(
+            &w,
+            json!({ "title": "世界", "timezone": "Asia/Tokyo" })
+        ));
         assert!(!valid(&w, json!({})));
         // repo の名前などを足させない
         assert!(!valid(&w, json!({ "title": "世界", "repo": "w-other" })));

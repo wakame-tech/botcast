@@ -8,6 +8,7 @@ use super::safe_fetch::{SafeFetcher, UrlFetcher, USER_AGENT};
 use super::script_agent::{LlmScriptAgent, ScriptAgent};
 use super::script_output::{parse_script_output, save_script};
 use super::voices::{cast_of_podcast, Voice};
+use super::world_context::{world_prompt, WORLD_SYSTEM_PROMPT};
 use crate::error::Error;
 use crate::worker::use_work_dir;
 use anyhow::Context;
@@ -183,6 +184,9 @@ impl TaskService {
             .await
             .context("Failed to fetch podcast cast")
             .map_err(Error::Other)?;
+        let world = world_prompt(self.episode_generation_service.worlds(), &podcast, &cast)
+            .await
+            .map_err(Error::Other)?;
         let mut system = script_system_prompt(!cast.is_empty());
         system.push_str(FETCH_URL_SYSTEM_PROMPT);
 
@@ -190,6 +194,11 @@ impl TaskService {
         if let Some(cast) = cast_prompt(&cast) {
             full_prompt.push_str("\n\n");
             full_prompt.push_str(&cast);
+        }
+        if let Some(world) = world {
+            system.push_str(WORLD_SYSTEM_PROMPT);
+            full_prompt.push_str("\n\n");
+            full_prompt.push_str(&world);
         }
 
         // Web は許可したホストだけを worker が取得する（CMS のスクリプトのサンドボックスはネットワークを使えない）

@@ -25,22 +25,32 @@ pub fn repo_name(world_id: &str) -> anyhow::Result<String> {
     Ok(format!("w-{}", world_id.replace(':', ".")))
 }
 
+/// `worlds` のレコードのうち worker が使うもの
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct WorldInfo {
+    pub owner_id: Option<String>,
+    pub timezone: Option<String>,
+}
+
 /// 世界の持ち主として `worlds` のレコードを読む窓口（本番は CMS、テストはフェイク）
 #[async_trait]
 pub(crate) trait WorldRecords: Send + Sync {
-    /// `owner` として読めたら、そのレコードの `owner_id`
-    async fn world_owner_as(&self, owner: &str, world_id: &str) -> anyhow::Result<Option<String>>;
+    /// `owner` として読めたら、そのレコード
+    async fn world_as(&self, owner: &str, world_id: &str) -> anyhow::Result<Option<WorldInfo>>;
     /// `owner` の世界を作り、ID を返す
     async fn create_world_as(&self, owner: &str, title: &str) -> anyhow::Result<String>;
 }
 
 #[async_trait]
 impl WorldRecords for CmsClient {
-    async fn world_owner_as(&self, owner: &str, world_id: &str) -> anyhow::Result<Option<String>> {
+    async fn world_as(&self, owner: &str, world_id: &str) -> anyhow::Result<Option<WorldInfo>> {
         Ok(self
             .get_record_as(WORLDS, world_id, owner)
             .await?
-            .and_then(|r| r["owner_id"].as_str().map(str::to_string)))
+            .map(|r| WorldInfo {
+                owner_id: r["owner_id"].as_str().map(str::to_string),
+                timezone: r["data"]["timezone"].as_str().map(str::to_string),
+            }))
     }
 
     async fn create_world_as(&self, owner: &str, title: &str) -> anyhow::Result<String> {
@@ -53,6 +63,8 @@ impl WorldRecords for CmsClient {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OpenWorld {
     pub repo: String,
+    /// 世界の時刻を読むタイムゾーン（IANA 名）。無ければ `None`
+    pub timezone: Option<String>,
 }
 
 pub(crate) struct WorldAccess {
@@ -65,12 +77,19 @@ impl WorldAccess {
     pub(crate) async fn open_as(&self, owner: &str, world_id: &str) -> anyhow::Result<OpenWorld> {
         let repo = repo_name(world_id)?;
         // CMS の read: owner に加えて、持ち主を確かめる（管理者・サービスでも他人の世界は開かない）
-        let found = self.records.world_owner_as(owner, world_id).await?;
+        let found = self
+            .records
+            .world_as(owner, world_id)
+            .await?
+            .unwrap_or_default();
         anyhow::ensure!(
-            found.as_deref() == Some(owner),
+            found.owner_id.as_deref() == Some(owner),
             "世界が見つからないか、ジョブを積んだ人の世界ではありません"
         );
-        Ok(OpenWorld { repo })
+        Ok(OpenWorld {
+            repo,
+            timezone: found.timezone,
+        })
     }
 
     /// `owner` の世界を作る（`worlds` のレコードと、空の repo）
@@ -180,20 +199,23 @@ pub(crate) mod test_support {
     use std::collections::HashMap;
     use std::sync::Mutex;
 
-    /// ID → 持ち主。`world_owner_as` は持ち主本人にだけ返す（CMS の read: owner と同じ）
+    /// ID → 持ち主。`world_as` は持ち主本人にだけ返す（CMS の read: owner と同じ）
     #[derive(Default)]
     pub(crate) struct FakeRecords(pub Mutex<HashMap<String, String>>);
 
     #[async_trait]
     impl WorldRecords for FakeRecords {
-        async fn world_owner_as(&self, owner: &str, id: &str) -> anyhow::Result<Option<String>> {
+        async fn world_as(&self, owner: &str, id: &str) -> anyhow::Result<Option<WorldInfo>> {
             Ok(self
                 .0
                 .lock()
                 .unwrap()
                 .get(id)
                 .filter(|o| o.as_str() == owner)
-                .cloned())
+                .map(|o| WorldInfo {
+                    owner_id: Some(o.clone()),
+                    timezone: None,
+                }))
         }
 
         async fn create_world_as(&self, owner: &str, _title: &str) -> anyhow::Result<String> {

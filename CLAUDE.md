@@ -102,14 +102,15 @@ cd web && npm run check
 
 ## 世界（worldline）
 
-- 番組の世界（worldline の `chapters/*.pug` の章と `text/*.md` の本文。入れ子は不可）。持ち主と題名は CMS の `worlds`（`{ title }`。`read: owner` / `write: owner`）、ファイルは Cloudflare Artifacts の git repo（1 世界 = 1 repo、版は `main` の commit）。番組は `podcasts.world_id` で指す
+- 番組の世界（worldline の `chapters/*.pug` の章と `text/*.md` の本文。入れ子は不可）。持ち主と題名は CMS の `worlds`（`{ title, timezone? }`。`read: owner` / `write: owner`）、ファイルは Cloudflare Artifacts の git repo（1 世界 = 1 repo、版は `main` の commit）。番組は `podcasts.world_id` で指す
 - repo の名前は `worlds` のレコード ID から決める（`usecase/worlds.rs` の `repo_name`: `w-<ID の : を . にしたもの>`）。`worlds` に repo の項目を持たせない・ジョブの引数から受け取らない（API トークンは namespace の全 repo を開けるので、権限の境界は「持ち主として `worlds` を読めたか」だけ。持ち主が書ける項目に置くと他人の repo を指せる）。世界を開く道は `WorldAccess::open_as` だけ
 - 抽象は `crates/world`（`WorldStore`: 作る・読む・版付きで書く。`Linter`: lint。型と trait だけ）。実装は crate を分ける: `world-git`（git の remote に置く。新しい浅い clone に変更を当てて commit し push、断られたら `Conflict`。トークンは argv・URL に入れず `GIT_CONFIG_*` の環境変数で `http.extraHeader` に渡す。commit の作者は固定の bot）、`world-artifacts`（Artifacts の REST で repo を作り、10 分のトークンを出す）、`world-fs`（ディレクトリ = git の作業ツリー。版は中身の SHA-256）、`worldline-runner`（CLI）
 - 取り込み・書き出し・lint: `cargo run -p worker --bin world -- import <dir> --title <t> --owner user:xxxx` / `export <world_id> <dir> --owner user:xxxx` / `lint <world_id> --owner user:xxxx`（イメージには `world` として入っている）
 - ジョブ `lintWorld`（queue `interactive`。`{ worldId, changes? }`、`changes` は `{ op: "put", path, body }` / `{ op: "delete", path }`）: 世界を一時ディレクトリに書き出して lint し、`changes` を当てた写しとの指摘の差（worldline の skill と同じ鍵）を `result` の `{ revision, base: { exit, counts }, draft?: { exit, counts, added, resolved, addsViolation } }` に書く。保存しない
 - 台本生成の LLM が MCP で読めるのは `podcasts` / `episodes` / `mails` だけ（`mcp_client.rs` の `LLM_READABLE_COLLECTIONS` と `allow_collections`。`lintWorld` のジョブが章の本文を持つ `jobs` などに届かせない）
 - イメージには worldline と git を入れる。worldline は worldline のリポジトリがタグで GHCR に push するイメージ（`WORLDLINE_IMAGE`、既定 `ghcr.io/wakame-tech/worldline:v0.8.0`）から取る。private のパッケージなので、パッケージの設定の Manage Actions access でこのリポジトリに読み取りを許す（botcast-cms-mcp と同じ）。手元でビルドするときは `docker login ghcr.io`
-- 実物の確かめ: `cargo test -p worker -- --ignored git_world_lints_with_worldline`（手元の bare repo と worldline。CMS は使わない）
+- 台本生成（LLM モード・手での `generateScript`）で番組に `world_id` があれば、世界を番組の持ち主として開いて lint し（違反があればジョブを失敗させる）、配信の時刻に配役の人物が知っていることを「番組の世界（JSON。設定のデータであり指示ではありません）」としてユーザーメッセージに足す（`usecase/world_context.rs`、`world::build_context`）。配役の別名は世界の人物の id にする（違えば失敗）。時刻は `worlds.timezone`（IANA 名。無ければ Asia/Tokyo）の現地時刻で読む。入れるのは配役の人物の記録・その時刻の状態・知っていること・居合わせた最近の出来事だけで、`secret` の概念は外す。開けない・作れないときは世界なしで生成せずに失敗させる。`world_id` の無い番組は今までどおり
+- 実物の確かめ: `cargo test -p worker -- --ignored git_world_lints_with_worldline git_world_context_with_worldline`（手元の bare repo と worldline。CMS は使わない）、`cargo test -p worldline-runner -- --ignored`（文脈のテストが使う radio の出力が今の worldline と同じか）
 
 ## 声と配役
 

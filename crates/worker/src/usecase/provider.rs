@@ -3,8 +3,11 @@ use super::episode_generation::EpisodeGenerationService;
 use super::episode_service::EpisodeService;
 use super::task_service::TaskService;
 use super::voices::Engines;
+use super::world_context::{WorldContexts, WorldlineContexts};
+use super::worlds::{world_store_from_env, WorldAccess};
 use audio_generator::{config::TtsConfig, registry::TtsRegistry};
 use std::sync::Arc;
+use worldline_runner::WorldlineCli;
 
 /// ユースケース層のサービスを組み立てるプロバイダー。
 ///
@@ -26,6 +29,8 @@ pub struct Provider {
     pub(crate) engines: Arc<Engines>,
     /// CMS のテナント ID（TTS のキャッシュをテナントごとに分ける）
     pub(crate) tenant: String,
+    /// 世界の置き場所（環境変数が無ければ `None`）
+    pub(crate) worlds: Option<Arc<WorldAccess>>,
 }
 
 impl std::fmt::Debug for Provider {
@@ -39,7 +44,14 @@ impl Provider {
     pub fn new(tts_config: &TtsConfig) -> anyhow::Result<Self> {
         let cms = Arc::new(CmsClient::from_env());
         let tenant = cms.tenant().to_string();
+        let worlds = world_store_from_env().map(|store| {
+            Arc::new(WorldAccess {
+                records: cms.clone(),
+                store,
+            })
+        });
         Ok(Self {
+            worlds,
             cms,
             tts: Arc::new(TtsRegistry::from_config(tts_config)?),
             engines: Arc::new(Engines::from_config(tts_config)),
@@ -56,7 +68,17 @@ impl Provider {
     }
 
     pub(crate) fn episode_generation_service(&self) -> EpisodeGenerationService {
-        EpisodeGenerationService::new(self.cms.clone())
+        EpisodeGenerationService::new(self.cms.clone(), self.world_contexts())
+    }
+
+    /// 番組の世界から台本生成の文脈を作る（worldline の CLI は `WORLDLINE_BIN`）
+    pub(crate) fn world_contexts(&self) -> Arc<dyn WorldContexts> {
+        let cli = Arc::new(WorldlineCli::from_env());
+        Arc::new(WorldlineContexts {
+            worlds: self.worlds.clone(),
+            linter: cli.clone(),
+            snapshotter: cli,
+        })
     }
 
     pub(crate) fn episode_service(&self) -> EpisodeService {
