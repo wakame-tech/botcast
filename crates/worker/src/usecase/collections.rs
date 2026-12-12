@@ -807,6 +807,19 @@ mod tests {
     }
 
     #[test]
+    fn world_cms_records_match_schemas() {
+        let file = world::WorldFile {
+            path: world::FilePath::new("text/ep1.md").unwrap(),
+            body: "# 第1回".to_string(),
+        };
+        assert!(valid(&worlds_schema(), world_cms::world_data("世界", 0)));
+        assert!(valid(
+            &world_files_schema("wc"),
+            world_cms::file_data("w1", &file)
+        ));
+    }
+
+    #[test]
     fn podcasts_can_point_to_a_world() {
         let s = podcasts_schema("s1", "w1");
         assert_eq!(s["properties"]["world_id"]["x-ref"], "w1");
