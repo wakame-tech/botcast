@@ -275,4 +275,103 @@ mod tests {
         assert!(!format!("{r:?}").contains("API\""));
         assert!(!format!("{remote:?}").contains("art_v2"));
     }
+
+    /// 実物の Artifacts で、文書に無い 3 点を確かめる: 作った repo（最初の commit を push）を浅く clone できるか・
+    /// 浅い clone から push できるか（`save`）・先を越された push が断られるか（楽観ロック）。
+    /// `CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=... ARTIFACTS_NAMESPACE=botcast-test cargo test -p world-artifacts -- --ignored against_artifacts`
+    /// （repo を 1 つ作って残す。課金のあるアカウントへの操作）
+    #[tokio::test]
+    #[ignore = "needs a Cloudflare account with Artifacts"]
+    async fn against_artifacts() {
+        use world::{Change, FilePath, SaveError, WorldStore};
+        use world_git::GitWorldStore;
+        let remotes = ArtifactsRemotes::from_env().expect("CLOUDFLARE_* not set");
+        let repo = format!(
+            "w-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+        );
+        let store = GitWorldStore::new(remotes);
+        store.create(&repo).await.unwrap();
+        let base = store.load(&repo).await.unwrap();
+        assert!(base.files.is_empty());
+        let put = |p: &str, b: &str| Change::Put {
+            path: FilePath::new(p).unwrap(),
+            body: b.to_string(),
+        };
+        let rev = store
+            .save(&repo, &base.revision, vec![put("chapters/a.pug", "A")])
+            .await
+            .unwrap();
+        assert_eq!(store.load(&repo).await.unwrap().revision, rev);
+
+        // 2 つの浅い clone から続けて push すると、後の方が断られる
+        let remotes = ArtifactsRemotes::from_env().unwrap();
+        let remote = remotes.remote(&repo, true).await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            std::process::Command::new("git")
+                .current_dir(dir)
+                .env("LC_ALL", "C")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_COUNT", "3")
+                .env("GIT_CONFIG_KEY_0", "http.extraHeader")
+                .env(
+                    "GIT_CONFIG_VALUE_0",
+                    format!(
+                        "Authorization: Bearer {}",
+                        remote.bearer.as_deref().unwrap()
+                    ),
+                )
+                .env("GIT_CONFIG_KEY_1", "user.name")
+                .env("GIT_CONFIG_VALUE_1", "t")
+                .env("GIT_CONFIG_KEY_2", "user.email")
+                .env("GIT_CONFIG_VALUE_2", "t@example.invalid")
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        for name in ["a", "b"] {
+            let dir = tmp.path().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            assert!(git(
+                &dir,
+                &["clone", "--quiet", "--depth", "1", &remote.url, "."]
+            )
+            .status
+            .success());
+            std::fs::write(dir.join(format!("{name}.txt")), name).unwrap();
+            assert!(git(&dir, &["add", "-A"]).status.success());
+            assert!(git(&dir, &["commit", "--quiet", "-m", name])
+                .status
+                .success());
+        }
+        let first = git(
+            &tmp.path().join("a"),
+            &["push", "--quiet", &remote.url, "HEAD:main"],
+        );
+        assert!(
+            first.status.success(),
+            "{}",
+            String::from_utf8_lossy(&first.stderr)
+        );
+        let second = git(
+            &tmp.path().join("b"),
+            &["push", "--quiet", &remote.url, "HEAD:main"],
+        );
+        assert!(
+            !second.status.success(),
+            "the stale push was accepted: optimistic locking does not hold"
+        );
+        eprintln!("rejected: {}", String::from_utf8_lossy(&second.stderr));
+
+        // store から見ても、古い版での保存は Conflict
+        let err = store
+            .save(&repo, &rev, vec![put("chapters/b.pug", "B")])
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SaveError::Conflict { .. }));
+    }
 }

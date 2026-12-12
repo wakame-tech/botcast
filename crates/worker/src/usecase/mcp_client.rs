@@ -60,20 +60,26 @@ pub async fn cms_mcp_client(
 /// `jobs` などには届かせない（断るものを並べると増えたときに漏れるので、読んでよいものを並べる）
 pub(crate) const LLM_READABLE_COLLECTIONS: &[&str] = &["podcasts", "episodes", "mails"];
 
-/// `allowed`（コレクションの ID）以外を指す呼び出しを断る guard。
-/// `RecordApi_referencedBy` は結果のコレクション（`collection_id`）も許可リストに入っていること
-/// （指定しないと、指しているレコードをコレクションを問わず返すため）
+/// `allowed`（コレクションの ID）のレコードを読む呼び出しだけを通す guard（知らない形は断る）。
+/// - 通すのは `CollectionApi_list`（コレクションの名前とスキーマだけ）と、`collectionId` が許可リストにある呼び出し
+/// - `RecordApi_referencedBy` は結果のコレクション（`collection_id`）も許可リストにあること
+///   （指定しないと、指しているレコードをコレクションを問わず返すため）
+/// - `eval` / `input`（`x-reactive` の評価。入力に任意のレコード ID を渡せる）は断る
 pub(crate) fn allow_collections(allowed: Vec<String>) -> agent_kit::mcp_client::ToolGuard {
     std::sync::Arc::new(move |name: &str, args: &serde_json::Value| {
         let ok = |key: &str| {
-            args[key]
-                .as_str()
+            args.get(key)
+                .and_then(|v| v.as_str())
                 .map(|c| c.strip_prefix("collection:").unwrap_or(c))
                 .is_some_and(|c| allowed.iter().any(|a| a == c))
         };
-        let path_ok = args.get("collectionId").is_none() || ok("collectionId");
-        let refs_ok = name != "RecordApi_referencedBy" || ok("collection_id");
-        (!(path_ok && refs_ok)).then(|| {
+        let present = |key: &str| args.get(key).is_some_and(|v| !v.is_null());
+        let allowed_call = name == "CollectionApi_list"
+            || (ok("collectionId")
+                && (name != "RecordApi_referencedBy" || ok("collection_id"))
+                && !present("eval")
+                && !present("input"));
+        (!allowed_call).then(|| {
             format!(
                 "このコレクションは読めません（読めるのは {} だけ）",
                 LLM_READABLE_COLLECTIONS.join(" / ")
@@ -101,6 +107,21 @@ mod tests {
         assert!(g("RecordApi_list", &json!({ "collectionId": "worlds_id" })).is_some());
         assert!(g("RecordApi_list", &json!({ "collectionId": "jobs_id" })).is_some());
         assert!(g("RecordApi_list", &json!({ "collectionId": 1 })).is_some());
+        // collectionId の無い呼び出しは CollectionApi_list のほか断る（引数名が違っても素通りさせない）
+        assert!(g("RecordApi_list", &json!({})).is_some());
+        assert!(g("RecordApi_list", &json!({ "collection_id": "e" })).is_some());
+        assert!(g("SomethingNew", &json!({ "recordId": "r" })).is_some());
+        // x-reactive の評価で他のレコードを入力にさせない
+        assert!(g(
+            "RecordApi_read",
+            &json!({ "collectionId": "e", "recordId": "r", "eval": "f" })
+        )
+        .is_some());
+        assert!(g(
+            "RecordApi_list",
+            &json!({ "collectionId": "e", "input": "{\"a\":\"jobs:1\"}" })
+        )
+        .is_some());
         // referencedBy は結果のコレクションの指定が要る
         assert!(g(
             "RecordApi_referencedBy",
@@ -301,6 +322,38 @@ mod tests {
             "expected API response in: {}",
             result
         );
+        client.close().await.unwrap();
+    }
+
+    /// 実物の MCP で、許可リストの外（jobs）が断られ、中（episodes）は読める
+    /// `MCP_SERVER_ARGS=... CMS_URL=... API_KEY=... CMS_TEST_OWNER=user:xxxx cargo test -p worker -- --ignored mcp_guard`
+    #[tokio::test]
+    #[ignore = "requires botcast-cms MCP server and a CMS (CMS_URL, API_KEY, CMS_TEST_OWNER)"]
+    async fn mcp_guard_denies_collections_outside_the_allowlist() {
+        let path = mcp_server_path();
+        let args: Vec<&str> = path.split_whitespace().collect();
+        let cms = crate::usecase::cms_client::CmsClient::from_env();
+        let episodes = cms.collection_id("episodes").await.unwrap();
+        let jobs = cms.collection_id("jobs").await.unwrap();
+        let client = cms_mcp_client("node", &args, &test_owner(), Some(vec![episodes.clone()]))
+            .await
+            .unwrap();
+        let denied = client
+            .call_tool(
+                "RecordApi_list",
+                serde_json::json!({ "collectionId": jobs }),
+            )
+            .await
+            .unwrap();
+        assert!(denied.contains("読めません"), "{denied}");
+        let ok = client
+            .call_tool(
+                "RecordApi_list",
+                serde_json::json!({ "collectionId": episodes }),
+            )
+            .await
+            .unwrap();
+        assert!(!ok.contains("読めません"), "{ok}");
         client.close().await.unwrap();
     }
 

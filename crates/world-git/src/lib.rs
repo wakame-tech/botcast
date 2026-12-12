@@ -65,6 +65,8 @@ impl<R: GitRemotes> GitWorldStore<R> {
         let mut c = Command::new(&self.git);
         c.current_dir(dir)
             .env("GIT_TERMINAL_PROMPT", "0")
+            // push が断られたかを stderr の英語で見るので、ロケールで訳させない
+            .env("LC_ALL", "C")
             .env("GIT_AUTHOR_NAME", AUTHOR_NAME)
             .env("GIT_AUTHOR_EMAIL", AUTHOR_EMAIL)
             .env("GIT_COMMITTER_NAME", AUTHOR_NAME)
@@ -364,6 +366,43 @@ mod tests {
         ));
         assert!(is_rejected(" ! [rejected] HEAD -> main (non-fast-forward)"));
         assert!(!is_rejected("fatal: Authentication failed"));
+    }
+
+    /// 実物の git が先を越された push を断ったときの stderr を、断られたと読める
+    #[tokio::test]
+    async fn real_git_rejection_is_detected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = store(tmp.path());
+        s.create("w-1").await.unwrap();
+        let remote = LocalRemotes::new(tmp.path())
+            .remote("w-1", true)
+            .await
+            .unwrap();
+        let a = tmp.path().join("a");
+        let b = tmp.path().join("b");
+        for dir in [&a, &b] {
+            std::fs::create_dir(dir).unwrap();
+            s.clone(dir, &remote).await.unwrap();
+        }
+        for (dir, name) in [(&a, "a.txt"), (&b, "b.txt")] {
+            std::fs::write(dir.join(name), name).unwrap();
+            s.run(dir, &remote, &["add", "-A"]).await.unwrap();
+            s.run(dir, &remote, &["commit", "--quiet", "-m", name])
+                .await
+                .unwrap();
+        }
+        s.run(&a, &remote, &["push", "--quiet", &remote.url, "HEAD:main"])
+            .await
+            .unwrap();
+        let out = s
+            .cmd(&b, &remote)
+            .args(["push", "--quiet", &remote.url, "HEAD:main"])
+            .output()
+            .await
+            .unwrap();
+        assert!(!out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(is_rejected(&stderr), "{stderr}");
     }
 
     /// トークンは argv に出さず、環境変数の http.extraHeader で渡す
