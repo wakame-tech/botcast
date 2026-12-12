@@ -1,19 +1,19 @@
 import { ErrorState, SkeletonRows } from "@/components/ui/states";
+import { type JobInfo, type JobStatus, useJobs } from "@/lib/job_client";
 import { cn } from "@/lib/utils";
-import { type JobInfo, useJobs } from "@/lib/worker_client";
 
-/** kafru のジョブの状態を日本語にする (知らない値はそのまま) */
-const statusLabel = (status: string): { label: string; className: string } => {
-	const s = status.toLowerCase();
-	if (/progress|running|executing/.test(s))
-		return { label: "実行中", className: "text-brand-ink font-medium" };
-	if (/wait|pending|queue|scheduled/.test(s))
-		return { label: "待機中", className: "text-muted-foreground" };
-	if (/complete|success|done/.test(s))
-		return { label: "完了", className: "text-foreground/80" };
-	if (/fail|error/.test(s))
-		return { label: "失敗", className: "text-destructive" };
-	return { label: status, className: "text-foreground/80" };
+const STATUS: Record<JobStatus, { label: string; className: string }> = {
+	queued: { label: "待機中", className: "text-muted-foreground" },
+	running: { label: "実行中", className: "text-brand-ink font-medium" },
+	succeeded: { label: "完了", className: "text-foreground/80" },
+	failed: { label: "失敗", className: "text-destructive" },
+};
+
+const KIND: Record<string, string> = {
+	generateAudio: "音声の生成",
+	generateScript: "台本の生成",
+	generateEpisode: "エピソードの生成",
+	previewVoice: "声の試聴",
 };
 
 const tokens = (job: JobInfo) =>
@@ -21,7 +21,7 @@ const tokens = (job: JobInfo) =>
 		? `${job.usage.inputTokens.toLocaleString()} / ${job.usage.outputTokens.toLocaleString()}`
 		: "";
 
-/** worker のジョブ一覧 (`GET /jobs`)。新しい順 */
+/** 自分のジョブの一覧 (CMS の `jobs`)。新しい順 */
 export function JobList() {
 	const { data: jobs, isPending, isError, refetch } = useJobs();
 
@@ -49,12 +49,23 @@ export function JobList() {
 				</tr>
 			</thead>
 			<tbody>
-				{[...jobs].reverse().map((job) => {
-					const status = statusLabel(job.status);
+				{jobs.map((job) => {
+					const status = STATUS[job.status] ?? {
+						label: job.status,
+						className: "text-foreground/80",
+					};
 					return (
 						<tr key={job.id} className="border-b border-border last:border-0">
-							<td className="py-3 font-mono text-xs text-foreground/80">
-								{job.id.replace(/^[^:]+:/, "")}
+							<td className="py-3">
+								<span className="text-foreground/80">
+									{KIND[job.name] ?? job.name}
+								</span>
+								<span
+									className="ml-2 font-mono text-xs text-muted-foreground"
+									title={job.error}
+								>
+									{job.id.replace(/^[^:]+:/, "")}
+								</span>
 							</td>
 							<td className={cn("py-3", status.className)}>{status.label}</td>
 							<td className="py-3 text-right tabular-nums text-muted-foreground">

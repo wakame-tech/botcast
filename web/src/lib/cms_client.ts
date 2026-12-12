@@ -343,6 +343,9 @@ const fetchClient = createFetchClient<paths>({
 fetchClient.use(authMiddleware);
 fetchClient.use(collectionNameMiddleware);
 
+/** フックを使わずに CMS を呼ぶ（ジョブの投入・待ち合わせ） */
+export const cmsFetch = fetchClient;
+
 export const $cms = createClient(fetchClient);
 
 /** CMS が受け付ける音声の MIME type (`audio/x-wav` などのブラウザの表記をそろえる) */

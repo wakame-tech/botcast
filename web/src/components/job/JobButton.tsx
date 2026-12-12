@@ -1,5 +1,5 @@
 import { Button, type ButtonProps } from "@/components/ui/button";
-import { type JobArgs, useEnqueueJob } from "@/lib/worker_client";
+import { type JobArgs, useEnqueueJob } from "@/lib/job_client";
 
 interface JobButtonProps {
 	args: JobArgs;

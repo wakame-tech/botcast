@@ -44,7 +44,7 @@ cd web && npm run check
 - VITE_CMS_URL: botcast-cms URL（web）
 - VITE_CMS_TENANT: botcast-cms のテナント ID（web。既定 `botcast`）。CMS は全エンドポイントが `/t/{tenantId}/...` 配下にある
 - VITE_FIREBASE_API_KEY / VITE_FIREBASE_AUTH_DOMAIN / VITE_FIREBASE_PROJECT_ID: Firebase の Web config（web。未設定時は `botcast-cms` プロジェクトの値）
-- VITE_WORKER_URL: worker URL（web。未設定時 `http://localhost:9001`。セルフホストでは nginx が中継する `/api`）。web は `POST /jobs`・`GET /jobs` に botcast-cms のトークンを `Authorization: Bearer` で付け、worker が CMS の `GET /t/{tenantId}/users/me` で呼び出し元を調べる
+- web は worker を直接呼ばない。ジョブ（声の試聴を含む）は CMS の `jobs` に自分のレコードとして作り、CMS から状態・結果・出力のファイルを読む（`web/src/lib/job_client.ts`）
 - CMS_URL: botcast-cms URL（worker）
 - CMS_TENANT: botcast-cms のテナント ID（worker。既定 `botcast`）
 - API_KEY: botcast-cms でテナント `botcast` の役割 `service` の機械用のユーザーに発行したキー（`api api-key issue --tenant botcast --name worker --user botcast-worker --roles service`）。worker → CMS の `X-Api-Key` 認証に使い、MCP サーバーの子プロセスにもそのまま渡る
@@ -65,7 +65,7 @@ cd web && npm run check
 
 - ジョブは CMS の `jobs`（`args`（`type` が `generateAudio` / `generateScript` / `generateEpisode` / `previewVoice`）・`queue`（`default` / `interactive`）・`status`（`queued` / `running` / `succeeded` / `failed`）・`error`・`result`・`traceparent`・`trace_id`・`usage`・`worker_id`・`started_at`・`finished_at`・`output_0`〜`output_3`（worker が上げるファイル）。`read: owner` / `write: owner`）。スキーマは `collections.rs`
 - ランナーは汎用の `agent-kit` の `jobs.rs`（queue ごとに枠を分け、種類（`args.type`）ごとのハンドラーを登録する。ハンドラーの `authorize` を実行の前に必ず呼ぶ。持ち主の無いジョブ・知らない種類は `failed`）。botcast の置き場（CMS）とハンドラーは `usecase/job_queue.rs`。積むときの queue は種類で決まる（`previewVoice` は `interactive`、ほかは `default`）
-- 積む: web の `POST /jobs`（呼び出し元のジョブとして CMS に作る）、または CMS の API・MCP で `status: queued` のレコードを作る。API・MCP は本人のユーザーに発行したキー（役割 `service` でない）か JWT で作る（役割 `service` のキーで代理なしに作ると持ち主が `service` になり、実行の前の持ち主の確認で `failed` になる）。定期実行は kafru の cron が発火したら、番組の持ち主のジョブを `X-On-Behalf-Of` で作る（`jobs/execute_task_job.rs`）。worker に MCP サーバーは無い
+- 積む: web（本人の JWT）、または CMS の API・MCP で `status: queued` のレコードを作る。API・MCP は本人のユーザーに発行したキー（役割 `service` でない）か JWT で作る（役割 `service` のキーで代理なしに作ると持ち主が `service` になり、実行の前の持ち主の確認で `failed` になる）。定期実行は kafru の cron が発火したら、番組の持ち主のジョブを `X-On-Behalf-Of` で作る（`jobs/execute_task_job.rs`）。worker に MCP サーバーは無い
 - 実行: queue ごとの `JobRunner` が 3 秒ごとに CMS の `status = queued` かつ自分の `queue` のジョブを古い順に 20 件読み、`If-Match` で `running` にして取る（412 なら別の worker が取った）。同時実行数は `default` が `WORKER_CONCURRENCY`（既定 2）、`interactive` が 1
 - 試聴のジョブ（`previewVoice`。`{ voiceId, text?, count? }`）: 声の持ち主がジョブの持ち主と同じことを確かめ、テイクごとの wav をジョブのレコードの `output_0` 〜 に上げ、`result` に `{ voiceId, engine, text, takes: [{ seed, field, contentType, elapsedMs }] }` を書く。`interactive` の終わったジョブは 1 時間で wav（ファイル）ごと消す（`JobRunner::with_retention`。10 分ごと）
 - ハンドラーが実行中に上げたファイル（`output_*`）は、終了時の書き戻しの前にレコードを読み直して残す（CMS の更新は `data` を丸ごと置き換えるため）
@@ -79,7 +79,7 @@ cd web && npm run check
 ## トレース
 
 - worker は OTLP で collector → Jaeger（v2・badger で保存。UI はローカルが http://localhost:16686 ）にトレースを送る。設定は `deploy/selfhost/otel-collector-config.yaml` / `jaeger-config.yaml` をローカルと共用
-- `POST /jobs` は W3C の `traceparent` をジョブのレコードの `traceparent` に入れ、実行側の `execute_task` の span の親にする（`agent-kit` の `trace_context.rs`）。`POST /jobs`・定期実行の発火（`schedule.fire`）から実行までが 1 本のトレースになる。CMS の API・MCP で直接作ったジョブは実行時に新しいトレースを始める。実行したトレースの ID はジョブの `trace_id` に書き、`GET /jobs` の `traceId` で Jaeger の `/trace/{traceId}` を開ける
+- 定期実行の発火（`schedule.fire`）は W3C の `traceparent` をジョブのレコードの `traceparent` に入れ、実行側の `execute_task` の span の親にする（`agent-kit` の `trace_context.rs`）。発火から実行までが 1 本のトレースになる。web・CMS の API・MCP で直接作ったジョブは実行時に新しいトレースを始める。実行したトレースの ID はジョブの `trace_id` に書き、Jaeger の `/trace/{traceId}` で開ける
 - span: エージェントのループ（`agent.run` / `agent.turn`）、LLM の呼び出し（`chat {model}`。モデル・トークン数・停止理由）、MCP のツール（`execute_tool {name}`。ツール名・成否。リクエストの `params._meta.traceparent` にこの span の `traceparent` を入れる）、CMS（`{METHOD} {パスのテンプレート}`）。プロンプト・応答・ツールの引数の本文は span に入れない
 - 失敗したジョブは `execute_task` の span の status を Error にし、エラーメッセージを付ける
 - MCP のクライアントは `agent-kit` の `McpClient`。botcast-cms につなぐのは worker の `cms_mcp_client`（`tenantId` と `X-On-Behalf-Of`（ジョブの番組の持ち主）を固定の引数にし、LLM に見せるスキーマから外して毎回上書きで入れる。LLM は service のキーで、持ち主として CMS を読む。代理のユーザーを LLM に選ばせない）。結合テストは `MCP_SERVER_ARGS=.../mcp/build/index.js CMS_URL=... CMS_TENANT=... API_KEY=... CMS_TEST_OWNER=user:xxxx cargo test -p worker -- --ignored mcp_`
@@ -104,7 +104,7 @@ cd web && npm run check
 - 使える声は番組の持ち主（podcast の `owner_id`）の声だけ。`voices` は `read: owner`。配役の別名に数字だけは使えない。参照音声は `audio/*` で 20MB（`MAX_FILE_SIZE`）まで
 - 参照音声が優先: OpenAI 互換のエンジンでは `ref_audio` があれば参照音声で声を複製する（`voice_id` が空でも `none` でもよく、サーバー側の声の名前は `voice_id`（`none` なら slug）。`audio_generator` の `tts/openai.rs`）。参照音声がある声には caption（声の `caption`・セリフの `style`）を送らない（参照音声と食い違うと声が不安定になる。Irodori-TTS v4.1 のモデルカード）。caption と seed は参照音声が無い声（`voice_id: none`）だけで使う
 - caption だけの声は行ごと・絵文字で声色が揺れる。web の声の画面（持ち主だけ）の「試聴を作る」で同じ本文を seed を変えて何テイクか作り、選んだテイクを「この声を参照音声にする」（`ref_audio` にアップロードし、声の `seed` をそのテイクの seed にする）か「試聴用の音声にする」（`sample`）。参照音声にするなら 20〜30 秒以上読める数文がよい
-- 試聴は worker の `POST /voices/{voice_id}/previews`（`{ text?（既定は数文。600 文字まで）, count?（1〜4。既定 3） }` → `{ voiceId, engine, text, takes: [{ seed, contentType: audio/wav, audioBase64, elapsedMs }] }`。`usecase/voice_preview.rs`）。`POST /jobs` と同じ CMS の JWT で、CMS の `GET /users/me` で呼び出し元を調べ、声を `X-On-Behalf-Of` で読んで `owner_id` も確かめる（他人の声は 404 / 403）。テイクは順番に合成し（エンジンの `MAX_CONCURRENCY` はジョブと共有）、保存しない（同じ処理を試聴のジョブ `previewVoice` でも行える。web はまだこの HTTP を使う）。全体のタイムアウトは 280 秒（nginx の 300 秒より短く）で、web は 1 テイクずつ呼ぶ。エンジンが設定されていなければ 503。span `voice.preview` / `voice.preview.take` には声の ID・エンジン・テイク数・seed・時間・バイト数だけを入れ、音声は入れない
+- 試聴は worker の `POST /voices/{voice_id}/previews`（`{ text?（既定は数文。600 文字まで）, count?（1〜4。既定 3） }` → `{ voiceId, engine, text, takes: [{ seed, contentType: audio/wav, audioBase64, elapsedMs }] }`。`usecase/voice_preview.rs`）。`POST /jobs` と同じ CMS の JWT で、CMS の `GET /users/me` で呼び出し元を調べ、声を `X-On-Behalf-Of` で読んで `owner_id` も確かめる（他人の声は 404 / 403）。テイクは順番に合成し（エンジンの `MAX_CONCURRENCY` はジョブと共有）、保存しない（同じ処理を試聴のジョブ `previewVoice` でも行える。web はジョブを使い、1 テイクずつ積んで終わるまで CMS を読み、出力の wav を取る）。全体のタイムアウトは 280 秒（nginx の 300 秒より短く）で、web は 1 テイクずつ呼ぶ。エンジンが設定されていなければ 503。span `voice.preview` / `voice.preview.take` には声の ID・エンジン・テイク数・seed・時間・バイト数だけを入れ、音声は入れない
 
 ## 音声ファイル
 
@@ -152,4 +152,4 @@ cd web && npm run check
   - どちらもエピソードを作れたら続けて音声を生成する
 - web の番組の編集画面（マイページ → 番組 → 編集）の「自動で生成する」以下で作り方・指示・資料の URL を編集し、取得を許可されたホストを表示する。作り方が足りない設定（script で script_id なし・llm で prompt なし）は保存しない
 - web のスクリプト詳細画面で、サンプルの context と入力した引数で試し実行できる
-- 手動実行は `generateEpisode` のジョブ（web のマイページの番組の「エピソードを生成」・番組の管理画面の「自動の設定で生成」は `POST /jobs`。MCP のクライアントは本人のキーで CMS の MCP から `jobs` のレコードを作る）
+- 手動実行は `generateEpisode` のジョブ（web のマイページの番組の「エピソードを生成」・番組の管理画面の「自動の設定で生成」は CMS の `jobs` に作る。MCP のクライアントは本人のキーで CMS の MCP から `jobs` のレコードを作る）

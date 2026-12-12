@@ -60,6 +60,5 @@ jobs:
           build-args: |
             VITE_CMS_URL=${{ vars.CMS_URL || 'https://cms.w4k4.me' }}
             VITE_CMS_TENANT=${{ vars.CMS_TENANT || 'botcast' }}
-            VITE_WORKER_URL=/api
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}
