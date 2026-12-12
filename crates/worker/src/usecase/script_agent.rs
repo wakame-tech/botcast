@@ -33,6 +33,16 @@ pub(crate) trait ScriptAgent: Send + Sync {
         prompt: &str,
         local_tools: Vec<Arc<dyn LocalTool>>,
     ) -> AgentRun;
+
+    /// ゲスト回の 1 つの番。`owner`（話す人）のキー・モデルで回し、最終応答は `output_schema` の JSON
+    async fn turn(
+        &self,
+        owner: Option<&str>,
+        system: &str,
+        prompt: &str,
+        local_tools: Vec<Arc<dyn LocalTool>>,
+        output_schema: &serde_json::Value,
+    ) -> AgentRun;
 }
 
 pub(crate) struct LlmScriptAgent {
@@ -123,6 +133,25 @@ impl ScriptAgent for LlmScriptAgent {
             prompt,
             local_tools,
             Some(&output_schema),
+            super::mcp_client::LLM_READABLE_COLLECTIONS,
+        )
+        .await
+    }
+
+    async fn turn(
+        &self,
+        owner: Option<&str>,
+        system: &str,
+        prompt: &str,
+        local_tools: Vec<Arc<dyn LocalTool>>,
+        output_schema: &serde_json::Value,
+    ) -> AgentRun {
+        self.run_agent(
+            owner,
+            system,
+            prompt,
+            local_tools,
+            Some(output_schema),
             super::mcp_client::LLM_READABLE_COLLECTIONS,
         )
         .await

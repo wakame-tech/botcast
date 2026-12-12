@@ -169,6 +169,7 @@ fn serif(engine: &str, voice_id: &str, text: &str) -> ResolvedSection {
             ..Default::default()
         },
         text: text.to_string(),
+        overlap_at: None,
     }
 }
 
@@ -416,11 +417,13 @@ async fn ensure_voice_once_per_reference_audio() {
         ResolvedSection::Serif {
             voice: voice.clone(),
             text: "一つ目。".to_string(),
+            overlap_at: None,
         },
         serif("irodori", "bob", "二つ目。"),
         ResolvedSection::Serif {
             voice: voice.clone(),
             text: "三つ目。".to_string(),
+            overlap_at: None,
         },
     ];
     generate_audio_in_dir(dir.path(), &registry, NS, sections.clone())
@@ -502,6 +505,113 @@ async fn audio_section_is_sliced_and_normalized() {
         result.duration_sec
     );
     assert!(result.srt.contains("♪"));
+}
+
+#[tokio::test]
+async fn overlays_and_layers_are_mixed_on_the_main_track() {
+    if !has_ffmpeg() {
+        return;
+    }
+    let track = wav_bytes(22050, 1.0);
+    let app = Router::new().route("/t.wav", get(move || async move { track.clone() }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let dir = TempDir::new();
+    // 1 文 1 秒
+    let engine = FakeEngine::new(24000, 1.0);
+    let registry = TtsRegistry::default().with_engine("voicevox", engine, 1);
+    let layer = |name: &str, looped: bool| {
+        ResolvedSection::Audio(AudioSection {
+            url: format!("http://{addr}/t.wav"),
+            layer: Some(name.to_string()),
+            r#loop: Some(looped),
+            volume: Some(0.2),
+            ..Default::default()
+        })
+    };
+    let mut aizuchi = serif("voicevox", "4", "うん。");
+    if let ResolvedSection::Serif { overlap_at, .. } = &mut aizuchi {
+        *overlap_at = Some(0.5);
+    }
+    let result = generate_audio_in_dir(
+        dir.path(),
+        &registry,
+        NS,
+        vec![
+            layer("bgm", true),
+            layer("deck-a", false),
+            serif("voicevox", "3", "一つ目。"),
+            // 一つ目の半ばから 1 秒: 本線を 0.5 秒押す
+            aizuchi,
+            serif("voicevox", "3", "二つ目。"),
+        ],
+    )
+    .await
+    .unwrap();
+
+    // 本線 1 秒 + 押した 0.5 秒 + 1 秒（レイヤは本線を進めない）
+    assert!(
+        (result.duration_sec - 2.5).abs() < 0.02,
+        "{}",
+        result.duration_sec
+    );
+    let srt = result.srt.replace("\r\n", "\n");
+    assert!(
+        srt.contains("00:00:00,500 --> 00:00:01,500\nうん。"),
+        "{srt}"
+    );
+    assert!(
+        srt.contains("00:00:01,500 --> 00:00:02,500\n二つ目。"),
+        "{srt}"
+    );
+    assert!(!srt.contains("♪"), "{srt}");
+    assert!(result.out_path.exists());
+    let mp3 = wav_duration_of_mp3(&result.out_path);
+    assert!((mp3 - 2.5).abs() < 0.1, "{mp3}");
+    // 1.0〜1.5 秒は本線が無音で、相づちとレイヤだけが鳴る（混ぜ損ねると無音になる）
+    let max = max_volume_db(&result.out_path, 1.05, 0.4);
+    assert!(max > -40.0, "{max}");
+}
+
+/// mp3 の `start` 秒から `secs` 秒の最大音量（dB。ffmpeg の volumedetect）
+fn max_volume_db(path: &Path, start: f64, secs: f64) -> f64 {
+    let out = std::process::Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-ss",
+            &start.to_string(),
+            "-t",
+            &secs.to_string(),
+            "-i",
+        ])
+        .arg(path)
+        .args(["-af", "volumedetect", "-f", "null", "-"])
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&out.stderr);
+    log.lines()
+        .find_map(|l| l.split("max_volume:").nth(1))
+        .and_then(|v| v.trim().trim_end_matches("dB").trim().parse().ok())
+        .unwrap_or(f64::NEG_INFINITY)
+}
+
+/// mp3 の長さ（ffprobe）
+fn wav_duration_of_mp3(path: &Path) -> f64 {
+    let out = std::process::Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(path)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().parse().unwrap()
 }
 
 /// 試聴用の合成: 文に分けず 1 回で合成し、参照音声を同期し、同時実行数を守る（ffmpeg は使わない）

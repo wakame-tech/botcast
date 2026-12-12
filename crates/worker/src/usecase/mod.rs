@@ -5,6 +5,8 @@ pub mod collections;
 pub(crate) mod episode_generation;
 pub(crate) mod episode_service;
 pub(crate) mod fetch_url_tool;
+pub(crate) mod guest_episode;
+pub(crate) mod guests;
 pub(crate) mod job_queue;
 pub(crate) mod llm_api_key;
 pub(crate) mod llm_models;

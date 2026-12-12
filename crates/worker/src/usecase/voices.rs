@@ -150,7 +150,7 @@ impl Engines {
 }
 
 /// voices の slug として探す価値がある文字列か（スキーマの `slug` の pattern と同じ）
-fn looks_like_slug(s: &str) -> bool {
+pub(crate) fn looks_like_slug(s: &str) -> bool {
     let mut chars = s.chars();
     chars.next().is_some_and(|c| c.is_ascii_lowercase())
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
@@ -263,8 +263,10 @@ pub(crate) struct SpeakerResolver<'a> {
     store: &'a dyn VoiceStore,
     cast: &'a Cast,
     engines: &'a Engines,
-    /// 番組の持ち主（`owner_id`）。この人の声だけを使う
+    /// 番組の持ち主（`owner_id`）。この人の声だけを使う（ゲストの別名はゲストの声）
     owner: Option<&'a str>,
+    /// ゲスト回のゲスト: 別名 → (声の slug, 声の持ち主 = ゲスト)
+    guests: super::guests::GuestVoices,
     ref_audios: &'a RefAudioCache,
     /// slug → 声（style は未設定）
     voices: HashMap<String, Lookup>,
@@ -285,10 +287,17 @@ impl<'a> SpeakerResolver<'a> {
             cast,
             engines,
             owner,
+            guests: Default::default(),
             ref_audios,
             voices: HashMap::new(),
             captions: HashMap::new(),
         }
+    }
+
+    /// ゲストの別名を、ゲストの声（ゲストの持ち物）で読む。呼び出し側で同意と控えを確かめておく
+    pub(crate) fn with_guests(mut self, guests: super::guests::GuestVoices) -> Self {
+        self.guests = guests;
+        self
     }
 
     /// 参照音声を取得してハッシュを付ける。声の版と大きさが同じならキャッシュを使う
@@ -390,12 +399,12 @@ impl<'a> SpeakerResolver<'a> {
         }))
     }
 
-    /// slug の声を取得する（ジョブ内でキャッシュ）
-    async fn voice(&mut self, slug: &str) -> anyhow::Result<Lookup> {
+    /// slug の声を取得する（ジョブ内でキャッシュ）。`owner` の声だけを使う
+    async fn voice(&mut self, slug: &str, owner: Option<&str>) -> anyhow::Result<Lookup> {
         if let Some(voice) = self.voices.get(slug) {
             return Ok(voice.clone());
         }
-        let lookup = match find_owned_voice(self.store, slug, self.owner).await? {
+        let lookup = match find_owned_voice(self.store, slug, owner).await? {
             Ok(Some(voice)) => self.resolve_voice(voice).await?.map(|v| Some(Arc::new(v))),
             Ok(None) => Ok(None),
             Err(reason) => Err(reason),
@@ -410,12 +419,14 @@ impl<'a> SpeakerResolver<'a> {
         speaker: &str,
         style: Option<String>,
     ) -> anyhow::Result<Result<ResolvedVoice, String>> {
-        let (slug, via_cast) = match self.cast.get(speaker) {
-            Some(slug) => (slug.clone(), true),
-            None => (speaker.to_string(), false),
+        // ゲストの別名はゲストの声、それ以外は番組の持ち主の声
+        let (slug, via_cast, owner) = match (self.guests.get(speaker), self.cast.get(speaker)) {
+            (Some((slug, guest)), _) => (slug.clone(), true, Some(guest.clone())),
+            (None, Some(slug)) => (slug.clone(), true, self.owner.map(str::to_string)),
+            (None, None) => (speaker.to_string(), false, self.owner.map(str::to_string)),
         };
         if via_cast || looks_like_slug(&slug) {
-            match self.voice(&slug).await? {
+            match self.voice(&slug, owner.as_deref()).await? {
                 Err(reason) => return Ok(Err(reason)),
                 Ok(Some(voice)) => {
                     if !self.engines.names.contains(&voice.engine) {
@@ -471,6 +482,7 @@ impl<'a> SpeakerResolver<'a> {
                         Ok(voice) => resolved.push(ResolvedSection::Serif {
                             voice,
                             text: serif.text,
+                            overlap_at: serif.overlap_at,
                         }),
                         Err(reason) => errors.push(format!(
                             "sections[{i}] speaker {:?}: {reason}",
