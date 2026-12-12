@@ -405,6 +405,25 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/t/{tenantId}/records/{collectionId}/{recordId}/images/{fieldName}/url": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description A short-lived presigned URL to GET a stored file directly (for `<audio>` / `<img>` and large files).
+         *     Same read access as `getImage`. Fails with 501 when the file storage cannot sign URLs
+         *     (`FILE_STORAGE=local`); use `getImage` then. */
+        get: operations["RecordApi_getImageUrl"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/t/{tenantId}/records/{collectionId}/{recordId}/referenced-by": {
         parameters: {
             query?: never;
@@ -582,6 +601,26 @@ export interface components {
              * @enum {string}
              */
             format: "json-canvas" | "markdown";
+            /** @description `x-ref` paths to follow as edges in addition to the stored edges, as patterns where `[]` stands for
+             *     every array element (e.g. `relations[].to`, `organizations[]`). `["*"]` follows every `x-ref`.
+             *     Omitted: stored edges only. The edge label is the string `label` next to the reference inside the same
+             *     object (e.g. `relations[].label`), otherwise the path without `[]`. A reference that duplicates a stored
+             *     edge (same direction and label) is left out. */
+            ref_fields?: string[];
+            /**
+             * @description Edges to follow: `out` (default) follows outgoing edges and references; `both` also incoming ones
+             * @enum {string}
+             */
+            direction?: "out" | "both";
+            /**
+             * @description Node text: `data` (default) is the record's `data` as JSON; `title` is the record's title (the collection's
+             *     `x-title` field, otherwise `name` / `title` / `label`, otherwise the record ID) and the collection name,
+             *     on smaller nodes
+             * @enum {string}
+             */
+            node_text?: "data" | "title";
+            /** @description Truncate strings in the node text longer than this many characters, ending them with `…` */
+            max_text_length?: number;
         };
         CanvasQueryResponse: {
             /** @enum {string} */
@@ -687,7 +726,9 @@ export interface components {
             /** @enum {string} */
             language: "python3" | "nodejs";
             code: string;
+            /** @description Ignored: the server never sends preload code to the sandbox */
             preload?: string;
+            /** @description Ignored: scripts never get network access (the server always sends `false`) */
             enable_network?: boolean;
         };
         ExecuteScriptResponse: {
@@ -739,6 +780,16 @@ export interface components {
             /** @description Image URL */
             url: string;
         };
+        /** @description A short-lived URL to GET a stored file directly from the object storage. */
+        ImageUrlResponse: {
+            /** @description Presigned URL. Anyone holding it can read the file until `expires_at`; do not log or share it */
+            url: string;
+            /**
+             * Format: date-time
+             * @description When the URL stops working (RFC 3339)
+             */
+            expires_at: string;
+        };
         IssueApiKey: {
             name: string;
             /** @description Owner user (`user:xxxx` or `xxxx`). Must be a machine user */
@@ -777,6 +828,8 @@ export interface components {
             /** @enum {string} */
             type: "text";
             text: string;
+            /** @description JSON Canvas color preset ("1"-"6"), assigned per collection */
+            color?: string;
         };
         JsonCanvasResponse: {
             nodes: components["schemas"]["JsonCanvasNode"][];
@@ -2016,6 +2069,36 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    RecordApi_getImageUrl: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Act as this user (`user:<id>`), e.g. the records created get this `owner_id`.
+                 *     Only with an `X-Api-Key` whose user has the `service` role, and only for a human user of the tenant (otherwise 403).
+                 *     Ignored with a JWT. */
+                "X-On-Behalf-Of"?: components["parameters"]["TenantScope.onBehalfOf"];
+            };
+            path: {
+                tenantId: components["parameters"]["TenantScope.tenantId"];
+                collectionId: string;
+                recordId: string;
+                fieldName: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The request has succeeded. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImageUrlResponse"];
+                };
             };
         };
     };
