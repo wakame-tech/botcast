@@ -515,7 +515,8 @@ impl ActHandler {
 impl JobHandler for ActHandler {
     async fn authorize(&self, job: &JobRecord) -> Result<(), String> {
         ActArgs::parse(&job.data.args)?;
-        // 持ち主のいないジョブ（サービスが代理なしに積んだもの）は動かさない
+        // 持ち主がユーザーでないジョブは動かさない。サービスが代理なしに積んだジョブ（持ち主は機械用ユーザー）は
+        // ここを通るが、機械用ユーザーは代理できず LLM のキーも読めないので、実行で失敗する
         match job.owner_id.as_deref() {
             Some(owner) if owner.starts_with("user:") => Ok(()),
             _ => Err("act はユーザーのジョブとして積んでください".to_string()),

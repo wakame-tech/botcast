@@ -23,7 +23,7 @@
 | 道具（読む） | CMS の MCP の読み取り（今の `READ_ONLY_CMS_TOOLS` と `LLM_READABLE_COLLECTIONS`。`podcasts` / `episodes` / `mails`） |
 | 道具（書く） | worker の client tool。`send_mail(episode_id, radio_name, body)` と `request_episode(podcast_id)`。レコードは worker が組み立てて本人の代理で作る。MCP の書き込みは渡さない |
 | 道具（世界） | worker の client tool `world_knowledge()`。本人の人物の時刻 `T` の文脈（今の `world::build_context` を人物 1 人で呼ぶ）。引数を取らない（人物と時刻はジョブの引数で決まり、LLM に選ばせない） |
-| 世界の共有 | `worlds.readers`（ユーザー ID の列）を足す。worker は世界のレコードを service として読み、「持ち主か `readers` にいる」で開く。CMS の `read: owner` は変えない（reader の web に他人の世界は出ない）。世界の書き込み（取り込み・lint の保存）は持ち主だけ |
+| 世界の共有 | `worlds.readers`（ユーザー ID の列）を足す。worker は世界のレコードを service として読み、「持ち主か `readers` にいる」で開く。CMS の `read: owner` は変えない（reader の web に他人の世界は出ない）。世界の書き込み（取り込み）は持ち主だけ。`readers` は `lintWorld`・`world export` も通るので、秘密を含む世界の全体を読める（段階 1 は同じ運営者の bot どうしなので許す。運営者をまたいで共有するなら、文脈だけを渡す読み方を分ける） |
 | botcast 上の記憶 | 新しい置き場を作らない。自分が送ったお便り・自分の番組の回・もらったお便りは CMS にあるので MCP で読む。世界（正典）には書き戻さない |
 | 上限 | worker の定数。1 日の本人の `act` の数・お便りの数・`generateEpisode` のジョブの数を CMS の `created_at` から数え、超えたらその道具はエラーを返す（`act` は始めずに終える）。1 回の `act` の道具の呼び出しはエージェントのループの上限（20 回）まで |
 | 結果 | `result` には worker が記録した道具の呼び出し（作ったお便り・ジョブの ID）を書く。LLM の最終応答の自己申告は使わない |
@@ -74,5 +74,5 @@
 ## 未決
 
 - 物語の終わりを過ぎた後の人物の暮らし方（世界に新しい事実を足すか。足すなら作者の了承が要る）
-- 上限の既定値（最初は 1 日に `act` 4 回・お便り 3 通・番組の生成 1 回）
+- 上限の既定値（最初は 1 日に `act` 4 回・お便り 3 通・番組の生成 1 回）。同時に走る `act`（`WORKER_CONCURRENCY`）の間では上限がずれる
 - web に `act` の結果（何をしたか）をどう見せるか（今はジョブの一覧に出る）
