@@ -386,18 +386,56 @@ export const fileToBase64 = async (file: Blob): Promise<string> => {
 };
 
 /**
+ * CMS が署名付き URL (`.../images/{field}/url`) を出せないと分かったら、以後は聞かずに Base64 で取る。
+ * ローカル保存の CMS は 501、`/url` の無い古い CMS は 404 を返す
+ */
+let signedUrlUnsupported = false;
+
+const cmsFileHeaders = (): HeadersInit => {
+	const token = getToken();
+	return token ? { Authorization: `Bearer ${token}` } : {};
+};
+
+/** 署名付き URL からファイルを取る。使えなければ `null` (呼ぶ側で Base64 の取得に戻る) */
+const fetchCmsFileBySignedUrl = async (path: string): Promise<Blob | null> => {
+	if (signedUrlUnsupported) return null;
+	const res = await fetch(`${CMS_URL}/t/${CMS_TENANT}${path}/url`, {
+		headers: cmsFileHeaders(),
+	});
+	if ([404, 405, 501].includes(res.status)) {
+		signedUrlUnsupported = true;
+		return null;
+	}
+	if (!res.ok) {
+		throw new Error(`Failed to fetch ${path}: ${res.status}`);
+	}
+	const { url } =
+		(await res.json()) as components["schemas"]["ImageUrlResponse"];
+	try {
+		// 署名付き URL はそれ自体が鍵なので、CMS のトークンは付けない
+		const file = await fetch(url);
+		return file.ok ? await file.blob() : null;
+	} catch {
+		// バケットの CORS が無いなど。CMS 経由の取得に戻る
+		return null;
+	}
+};
+
+/**
  * CMS に保存されたファイル (`/records/{c}/{r}/images/{field}`) を取得する。
- * ファイルの `url` はテナントの prefix を含まないので `/t/{tenant}` を付ける
+ * ファイルの `url` はテナントの prefix を含まないので `/t/{tenant}` を付ける。
+ * CMS がファイルをオブジェクトストレージ (R2) に置いていれば署名付き URL から直接取り、
+ * そうでなければ Base64 の JSON (`GetImageResponse`) で取る
  */
 export const fetchCmsFile = async (path: string): Promise<Blob> => {
-	const token = getToken();
+	const direct = await fetchCmsFileBySignedUrl(path);
+	if (direct) return direct;
 	const res = await fetch(`${CMS_URL}/t/${CMS_TENANT}${path}`, {
-		headers: token ? { Authorization: `Bearer ${token}` } : {},
+		headers: cmsFileHeaders(),
 	});
 	if (!res.ok) {
 		throw new Error(`Failed to fetch ${path}: ${res.status}`);
 	}
-	// CMS はファイル本体を Base64 の JSON (`GetImageResponse`) で返す
 	const { data, content_type } =
 		(await res.json()) as components["schemas"]["GetImageResponse"];
 	const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
