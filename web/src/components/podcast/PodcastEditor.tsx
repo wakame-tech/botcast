@@ -1,8 +1,8 @@
 import { JsonSchemaForm } from "@/components/JsonSchemaForm";
 import {
 	SkillsField,
-	skillsDraft,
-	skillsFromDraft,
+	skillRows,
+	skillsFromRows,
 } from "@/components/podcast/SkillsField";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
@@ -125,8 +125,10 @@ export function PodcastEditor({
 	const [sourcesText, setSourcesText] = useState(
 		(schedule?.sources ?? []).join("\n"),
 	);
-	const [skills, setSkills] = useState(() => skillsDraft(initial?.skills));
-	const skillsResult = skillsFromDraft(skills);
+	const [skillRowsState, setSkillRows] = useState(() =>
+		skillRows(initial?.skills),
+	);
+	const skillsResult = skillsFromRows(skillRowsState);
 
 	const { list: voices, voices: voiceMap } = useVoices();
 	const { data: scriptRecords } = $cms.useQuery(
@@ -329,6 +331,24 @@ export function PodcastEditor({
 				)}
 			</div>
 
+			<section className="grid gap-4 border-t border-border pt-6">
+				<div className="grid gap-1">
+					<h2 className="m-0 text-base font-semibold">LLM の設定</h2>
+					<p className="m-0 text-xs text-muted-foreground">
+						LLM で台本を作るとき (手動の「台本を生成」と、自動生成の LLM)
+						に使います
+					</p>
+				</div>
+				<SkillsField
+					rows={skillRowsState}
+					onChange={setSkillRows}
+					error={skillsResult.error}
+				/>
+			</section>
+
+			<h2 className="m-0 border-t border-border pt-6 text-base font-semibold">
+				自動生成
+			</h2>
 			<label className="flex items-center gap-2 text-sm font-medium">
 				<input
 					type="checkbox"
@@ -350,16 +370,41 @@ export function PodcastEditor({
 					onChange={(e) => setCron(e.target.value)}
 				/>
 			</Field>
-			<Field label="作り方" htmlFor="schedule-generator">
-				<NativeSelect
-					id="schedule-generator"
-					value={generator}
-					onChange={(e) => setGenerator(e.target.value as ScheduleGenerator)}
+			<div className="grid gap-1.5">
+				<span className="text-sm font-medium" id="schedule-generator">
+					作り方
+				</span>
+				<div
+					aria-labelledby="schedule-generator"
+					className="inline-flex w-fit rounded-md border border-input p-0.5"
 				>
-					<option value="script">スクリプト</option>
-					<option value="llm">LLM (マイページの API キーとモデルを使う)</option>
-				</NativeSelect>
-			</Field>
+					{(
+						[
+							["script", "スクリプト"],
+							["llm", "LLM"],
+						] as const
+					).map(([value, label]) => (
+						<button
+							key={value}
+							type="button"
+							aria-pressed={generator === value}
+							className={`rounded px-4 py-1.5 text-sm ${
+								generator === value
+									? "bg-primary text-primary-foreground"
+									: "text-foreground/80 hover:bg-muted"
+							}`}
+							onClick={() => setGenerator(value as ScheduleGenerator)}
+						>
+							{label}
+						</button>
+					))}
+				</div>
+				{generator === "llm" && (
+					<span className="text-xs text-muted-foreground">
+						マイページの API キーとモデル、上の「LLM の設定」を使います
+					</span>
+				)}
+			</div>
 			{generator === "script" ? (
 				<>
 					<Field label="スクリプト" htmlFor="schedule-script">
@@ -435,12 +480,6 @@ export function PodcastEditor({
 			{scheduleError && (
 				<p className="m-0 text-sm text-destructive">{scheduleError}</p>
 			)}
-
-			<SkillsField
-				draft={skills}
-				onChange={setSkills}
-				error={skillsResult.error}
-			/>
 
 			<div className="flex items-center gap-3 border-t border-border pt-6">
 				<Button type="submit" disabled={invalid || pending}>

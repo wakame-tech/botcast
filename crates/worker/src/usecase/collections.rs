@@ -9,7 +9,7 @@ use super::episode_generation::MAX_SOURCES;
 use super::llm_models::{LLM_MODELS, USER_SETTINGS};
 use super::safe_fetch::FETCH_ALLOWED_HOSTS;
 use super::skills::{
-    GITHUB_REF_PATTERN, GITHUB_REPO_PATTERN, MAX_FILE_BYTES, MAX_SKILLS, SKILLS_PATH_PATTERN,
+    GITHUB_REF_PATTERN, GITHUB_REPO_PATTERN, MAX_SKILLS, MAX_SKILL_SOURCES, SKILLS_PATH_PATTERN,
 };
 use serde_json::{json, Value};
 
@@ -217,47 +217,45 @@ pub(crate) fn fetch_allowed_hosts_schema() -> Value {
     })
 }
 
-/// 番組の `skills`: 公開 GitHub repo か、番組に直接書いた SKILL.md（`usecase/skills.rs`）
+/// 番組の `skills`: skill の読み込み元のリスト（上から重ね、同じ名前は下が優先。`usecase/skills.rs`）
 fn skills_schema() -> Value {
     json!({
-        "type": "object",
-        "properties": {
-            "source": { "enum": ["github", "inline"] },
-            "repo": { "type": "string", "pattern": GITHUB_REPO_PATTERN },
-            "ref": { "type": "string", "pattern": GITHUB_REF_PATTERN },
-            "path": { "type": "string", "pattern": SKILLS_PATH_PATTERN },
-            "include": {
-                "type": "array",
-                "items": { "type": "string", "pattern": "^[a-z0-9-]{1,64}$" },
-                "minItems": 1,
-                "maxItems": MAX_SKILLS
+        "type": "array",
+        "maxItems": MAX_SKILL_SOURCES,
+        "items": {
+            "type": "object",
+            "properties": {
+                "source": { "enum": ["builtin", "github"] },
+                "repo": { "type": "string", "pattern": GITHUB_REPO_PATTERN },
+                "ref": { "type": "string", "pattern": GITHUB_REF_PATTERN },
+                "path": { "type": "string", "pattern": SKILLS_PATH_PATTERN },
+                "include": {
+                    "type": "array",
+                    "items": { "type": "string", "pattern": "^[a-z0-9-]{1,64}$" },
+                    "minItems": 1,
+                    "maxItems": MAX_SKILLS
+                },
+                "always": { "type": "boolean" }
             },
-            "items": {
-                "type": "array",
-                "items": { "type": "string", "maxLength": MAX_FILE_BYTES },
-                "minItems": 1,
-                "maxItems": MAX_SKILLS
-            }
-        },
-        "required": ["source"],
-        "anyOf": [
-            {
-                "properties": { "source": { "const": "github" } },
-                "required": ["repo"],
-                "not": { "required": ["items"] }
-            },
-            {
-                "properties": { "source": { "const": "inline" } },
-                "required": ["items"],
-                "not": { "anyOf": [
-                    { "required": ["repo"] },
-                    { "required": ["ref"] },
-                    { "required": ["path"] },
-                    { "required": ["include"] }
-                ] }
-            }
-        ],
-        "additionalProperties": false
+            "required": ["source"],
+            "anyOf": [
+                {
+                    "properties": { "source": { "const": "builtin" } },
+                    "not": { "anyOf": [
+                        { "required": ["repo"] },
+                        { "required": ["ref"] },
+                        { "required": ["path"] },
+                        { "required": ["include"] },
+                        { "required": ["always"] }
+                    ] }
+                },
+                {
+                    "properties": { "source": { "const": "github" } },
+                    "required": ["repo"]
+                }
+            ],
+            "additionalProperties": false
+        }
     })
 }
 
@@ -840,26 +838,25 @@ mod tests {
     }
 
     #[test]
-    fn podcasts_accept_skill_replacements() {
+    fn podcasts_accept_skill_sources() {
         let s = podcasts_schema("s1", "w1");
         let ok = |skills: Value| valid(&s, json!({ "title": "t", "icon": "🎙️", "skills": skills }));
         assert!(valid(&s, json!({ "title": "t", "icon": "🎙️" })));
-        assert!(ok(json!({ "source": "github", "repo": "o/skills" })));
-        assert!(ok(
-            json!({ "source": "github", "repo": "o/skills", "ref": "v1.0", "path": "skills/botcast", "include": ["talk"] })
-        ));
-        assert!(ok(
-            json!({ "source": "inline", "items": ["---\nname: a\n---\n"] })
-        ));
+        assert!(ok(json!([])));
+        assert!(ok(json!([{ "source": "builtin" }])));
+        assert!(ok(json!([
+            { "source": "builtin" },
+            { "source": "github", "repo": "o/skills", "ref": "v1.0", "path": "skills/botcast", "include": ["talk"], "always": true }
+        ])));
         for bad in [
-            json!({ "source": "github" }),
-            json!({ "source": "github", "repo": "-o/skills" }),
-            json!({ "source": "github", "repo": "o/skills", "ref": "-uhelp" }),
-            json!({ "source": "github", "repo": "o/skills", "path": "/etc" }),
-            json!({ "source": "github", "repo": "o/skills", "items": ["x"] }),
-            json!({ "source": "inline", "items": [] }),
-            json!({ "source": "inline", "items": ["x"], "repo": "o/skills" }),
-            json!({ "source": "ftp", "url": "x" }),
+            json!({ "source": "builtin" }),
+            json!([{ "source": "github" }]),
+            json!([{ "source": "github", "repo": "-o/skills" }]),
+            json!([{ "source": "github", "repo": "o/skills", "ref": "-uhelp" }]),
+            json!([{ "source": "github", "repo": "o/skills", "path": "/etc" }]),
+            json!([{ "source": "builtin", "always": true }]),
+            json!([{ "source": "inline", "items": ["x"] }]),
+            json!(vec![json!({ "source": "builtin" }); MAX_SKILL_SOURCES + 1]),
         ] {
             assert!(!ok(bad.clone()), "{bad}");
         }

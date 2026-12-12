@@ -1,10 +1,12 @@
 //! 台本生成のエージェントに読ませる skill（[`agent_kit::skills`]）。
 //!
-//! - 既定は worker に埋め込んだ最小の skill（`crates/worker/skills/<name>/SKILL.md`）
-//! - 番組の `skills` で、持ち主が自己責任で差し替えられる（組み込みとまるごと入れ替える）
-//!   - `{ source: "github", repo, ref?, path? }`: 公開 GitHub repo の `<path>/<name>/SKILL.md`
-//!   - `{ source: "inline", items: [SKILL.md の本文, ...] }`: 番組に直接書いた SKILL.md（番組と同じく公開）
-//! - 差し替えた skill を読めなければジョブを失敗させる（組み込みに黙って戻さない）
+//! - 番組の `skills` は読み込み元のリスト（上から順に重ね、同じ名前は下が優先）。無ければ `[{ source: "builtin" }]`
+//!   - `{ source: "builtin" }`: worker に埋め込んだ最小の skill（`crates/worker/skills/<name>/SKILL.md`）。
+//!     `script-writing` は常に読む、`using-sources` は必要なときに読む
+//!   - `{ source: "github", repo, ref?, path?, include?, always? }`: 公開 GitHub repo の `<path>/<name>/SKILL.md`。
+//!     `always` なら本文を最初からシステムプロンプトに入れる
+//!   - 空のリストなら skill を使わない。組み込みの行を消せば組み込みは使わない
+//! - 持ち主が自己責任で足す。読めない読み込み元があればジョブを失敗させる（黙って飛ばさない）
 //! - GitHub は API の tree で種類・大きさを確かめてから、commit の SHA で固定した raw を取る。
 //!   symlink・submodule は読まない。どの commit を使ったかは span `skills.load` に残す
 
@@ -19,10 +21,10 @@ use tracing::Instrument;
 
 pub(crate) use agent_kit::skills::*;
 
-/// 組み込みの skill の SKILL.md
-const BUILTIN_SKILL_MDS: &[&str] = &[
-    include_str!("../../skills/script-writing/SKILL.md"),
-    include_str!("../../skills/using-sources/SKILL.md"),
+/// 組み込みの skill の SKILL.md と、常に読むか
+const BUILTIN_SKILL_MDS: &[(&str, bool)] = &[
+    (include_str!("../../skills/script-writing/SKILL.md"), true),
+    (include_str!("../../skills/using-sources/SKILL.md"), false),
 ];
 
 /// `repo`（`owner/name`）の形。スキーマ（`collections.rs`）と worker の両方で確かめる
@@ -32,6 +34,8 @@ pub(crate) const GITHUB_REPO_PATTERN: &str =
 pub(crate) const GITHUB_REF_PATTERN: &str = "^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$";
 /// `path`（skill のディレクトリが並ぶ場所。repo の中の相対パス）の形
 pub(crate) const SKILLS_PATH_PATTERN: &str = "^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$";
+/// 番組の `skills` の読み込み元の数の上限
+pub(crate) const MAX_SKILL_SOURCES: usize = 8;
 /// 1 組の skill のファイル（SKILL.md と参考資料）の数の上限（GitHub から取る回数を抑える）
 const MAX_FILES: usize = 100;
 /// GitHub の 1 回の取得のタイムアウト
@@ -43,15 +47,20 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) fn builtin_skills() -> SkillSet {
     let skills = BUILTIN_SKILL_MDS
         .iter()
-        .map(|md| Skill::parse(md).expect("built-in SKILL.md is valid"))
+        .map(|(md, always)| {
+            Skill::parse(md)
+                .expect("built-in SKILL.md is valid")
+                .always(*always)
+        })
         .collect();
     SkillSet::new(skills).expect("built-in skills are within the limits")
 }
 
-/// 番組の `skills`
+/// 番組の `skills` の 1 行（読み込み元）
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(tag = "source", rename_all = "lowercase")]
-pub(crate) enum SkillsConfig {
+#[serde(tag = "source", rename_all = "lowercase", deny_unknown_fields)]
+pub(crate) enum SkillSource {
+    Builtin {},
     Github {
         repo: String,
         #[serde(rename = "ref")]
@@ -59,19 +68,17 @@ pub(crate) enum SkillsConfig {
         path: Option<String>,
         /// 使う skill の名前（無ければ全部）
         include: Option<Vec<String>>,
-    },
-    Inline {
-        items: Vec<String>,
+        /// 本文を最初からシステムプロンプトに入れる
+        #[serde(default)]
+        always: bool,
     },
 }
 
 /// 読み込んだ skill と、どこから読んだか
 pub(crate) struct LoadedSkills {
     pub set: Arc<SkillSet>,
-    /// `builtin` / `inline` / `github:<owner>/<name>`
-    pub source: String,
-    /// GitHub なら使った commit の SHA
-    pub revision: Option<String>,
+    /// 読み込み元（上から順。`builtin` / `github:<owner>/<name>@<commit>`）
+    pub sources: Vec<String>,
 }
 
 /// 番組の skill を読む窓口（テストで差し替える）
@@ -109,7 +116,7 @@ impl TreeEntry {
     }
 }
 
-/// 本番の [`SkillLoader`]: 組み込み・番組に直接書いたもの・公開 GitHub repo
+/// 本番の [`SkillLoader`]: 組み込みと公開 GitHub repo
 pub(crate) struct PodcastSkills {
     pub github: Arc<dyn GitHubFiles>,
 }
@@ -119,15 +126,11 @@ impl SkillLoader for PodcastSkills {
     async fn load(&self, podcast: &Value) -> anyhow::Result<LoadedSkills> {
         let span = tracing::info_span!(
             "skills.load",
-            skills.source = tracing::field::Empty,
-            skills.revision = tracing::field::Empty,
+            skills.sources = tracing::field::Empty,
             skills.count = tracing::field::Empty,
         );
         let loaded = self.load_inner(podcast).instrument(span.clone()).await?;
-        span.record("skills.source", loaded.source.as_str());
-        if let Some(rev) = &loaded.revision {
-            span.record("skills.revision", rev.as_str());
-        }
+        span.record("skills.sources", loaded.sources.join(", ").as_str());
         span.record("skills.count", loaded.set.names().count());
         Ok(loaded)
     }
@@ -135,42 +138,48 @@ impl SkillLoader for PodcastSkills {
 
 impl PodcastSkills {
     async fn load_inner(&self, podcast: &Value) -> anyhow::Result<LoadedSkills> {
-        let config = match podcast["data"].get("skills") {
-            None | Some(Value::Null) => None,
-            Some(v) => Some(
-                serde_json::from_value::<SkillsConfig>(v.clone())
-                    .context("番組の skills の設定が正しくありません")?,
-            ),
+        let sources: Vec<SkillSource> = match podcast["data"].get("skills") {
+            None | Some(Value::Null) => vec![SkillSource::Builtin {}],
+            Some(v) => serde_json::from_value(v.clone())
+                .context("番組の skills の設定が正しくありません")?,
         };
-        let loaded: anyhow::Result<LoadedSkills> = match config {
-            None => Ok(LoadedSkills {
-                set: Arc::new(builtin_skills()),
-                source: "builtin".into(),
-                revision: None,
-            }),
-            Some(SkillsConfig::Inline { items }) => {
-                let skills = items
-                    .iter()
-                    .enumerate()
-                    .map(|(i, md)| Skill::parse(md).with_context(|| format!("skills.items[{i}]")))
-                    .collect::<anyhow::Result<Vec<_>>>()?;
-                Ok(LoadedSkills {
-                    set: Arc::new(SkillSet::new(skills)?),
-                    source: "inline".into(),
-                    revision: None,
-                })
+        ensure!(
+            sources.len() <= MAX_SKILL_SOURCES,
+            "skills の読み込み元は {MAX_SKILL_SOURCES} 個までです"
+        );
+        // 上から順に重ね、同じ名前は下の読み込み元で置き換える
+        let mut merged: BTreeMap<String, Skill> = BTreeMap::new();
+        let mut labels = vec![];
+        for (i, source) in sources.iter().enumerate() {
+            let (skills, label) = self.load_source(source).await.with_context(|| {
+                format!("skills[{i}] を読めませんでした（番組の skills の設定を確かめてください）")
+            })?;
+            for skill in skills.into_skills() {
+                merged.insert(skill.name.clone(), skill);
             }
-            Some(SkillsConfig::Github {
+            labels.push(label);
+        }
+        Ok(LoadedSkills {
+            set: Arc::new(SkillSet::new(merged.into_values().collect())?),
+            sources: labels,
+        })
+    }
+
+    async fn load_source(&self, source: &SkillSource) -> anyhow::Result<(SkillSet, String)> {
+        match source {
+            SkillSource::Builtin {} => Ok((builtin_skills(), "builtin".into())),
+            SkillSource::Github {
                 repo,
                 git_ref,
                 path,
                 include,
-            }) => {
+                always,
+            } => {
                 let (skills, sha) = tokio::time::timeout(
                     LOAD_TIMEOUT,
                     load_github(
                         self.github.as_ref(),
-                        &repo,
+                        repo,
                         git_ref.as_deref(),
                         path.as_deref(),
                         include.as_deref(),
@@ -178,14 +187,14 @@ impl PodcastSkills {
                 )
                 .await
                 .context("GitHub から skill を読むのに時間がかかりすぎました")??;
-                Ok(LoadedSkills {
-                    set: Arc::new(skills),
-                    source: format!("github:{repo}"),
-                    revision: Some(sha),
-                })
+                let skills = skills
+                    .into_skills()
+                    .into_iter()
+                    .map(|s| s.always(*always))
+                    .collect();
+                Ok((SkillSet::new(skills)?, format!("github:{repo}@{sha}")))
             }
-        };
-        loaded.context("skill を読めませんでした（番組の skills の設定を確かめてください）")
+        }
     }
 }
 
@@ -553,7 +562,11 @@ pub(crate) mod tests {
             set.names().collect::<Vec<_>>(),
             vec!["script-writing", "using-sources"]
         );
-        assert!(set.system_prompt().contains("- script-writing: "));
+        let prompt = set.system_prompt();
+        assert!(prompt.contains("- script-writing（常に読む）: "));
+        assert!(prompt.contains("<skill name=\"script-writing\">"));
+        assert!(prompt.contains("- using-sources: "));
+        assert!(!prompt.contains("# 資料の扱い方"));
     }
 
     #[tokio::test]
@@ -562,29 +575,74 @@ pub(crate) mod tests {
             .load(&json!({ "id": "p", "data": { "title": "t" } }))
             .await
             .unwrap();
-        assert_eq!(loaded.source, "builtin");
-        assert!(loaded.set.names().any(|n| n == "script-writing"));
+        assert_eq!(loaded.sources, vec!["builtin"]);
+        assert!(loaded.set.get_skill("script-writing").unwrap().always);
+        assert!(!loaded.set.get_skill("using-sources").unwrap().always);
+        // 空のリストなら skill を使わない
+        let none = builtin_loader().load(&podcast(json!([]))).await.unwrap();
+        assert!(none.set.is_empty());
     }
 
     #[tokio::test]
-    async fn inline_skills_replace_builtin_ones() {
-        let items = json!([String::from_utf8(md("talk")).unwrap()]);
-        let loaded = builtin_loader()
-            .load(&podcast(json!({ "source": "inline", "items": items })))
+    async fn sources_stack_and_later_ones_win_by_name() {
+        let mine = "---\nname: script-writing\ndescription: 自分の書き方\n---\n自分版\n".as_bytes();
+        let loader = PodcastSkills {
+            github: Arc::new(FakeGitHub::with(&[
+                ("script-writing/SKILL.md", "100644", mine),
+                ("tone/SKILL.md", "100644", &md("tone")),
+            ])),
+        };
+        let loaded = loader
+            .load(&podcast(json!([
+                { "source": "builtin" },
+                { "source": "github", "repo": "o/skills", "ref": "v1", "always": true }
+            ])))
             .await
             .unwrap();
-        assert_eq!(loaded.source, "inline");
-        assert_eq!(loaded.set.names().collect::<Vec<_>>(), vec!["talk"]);
+        assert_eq!(
+            loaded.sources,
+            vec!["builtin".to_string(), format!("github:o/skills@{SHA}")]
+        );
+        assert_eq!(
+            loaded.set.names().collect::<Vec<_>>(),
+            vec!["script-writing", "tone", "using-sources"]
+        );
+        // 組み込みの script-writing は下の GitHub のもので置き換わる
+        let sw = loaded.set.get_skill("script-writing").unwrap();
+        assert_eq!(sw.body, "自分版\n");
+        assert!(loaded.set.get_skill("tone").unwrap().always);
+        assert!(!loaded.set.get_skill("using-sources").unwrap().always);
+
+        // 組み込みの行が無ければ組み込みは使わない
+        let only = loader
+            .load(&podcast(
+                json!([{ "source": "github", "repo": "o/skills" }]),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            only.set.names().collect::<Vec<_>>(),
+            vec!["script-writing", "tone"]
+        );
+        assert!(!only.set.get_skill("tone").unwrap().always);
     }
 
     #[tokio::test]
-    async fn broken_replacements_fail_instead_of_falling_back() {
+    async fn broken_sources_fail_instead_of_being_skipped() {
         for skills in [
-            json!({ "source": "inline", "items": ["no frontmatter"] }),
-            json!({ "source": "github", "repo": "o/missing" }),
-            json!({ "source": "ftp" }),
+            json!([{ "source": "builtin" }, { "source": "github", "repo": "o/missing" }]),
+            json!([{ "source": "inline", "items": ["x"] }]),
+            json!([{ "source": "builtin", "repo": "o/skills" }]),
+            json!({ "source": "builtin" }),
+            json!(vec![json!({ "source": "builtin" }); MAX_SKILL_SOURCES + 1]),
         ] {
-            assert!(builtin_loader().load(&podcast(skills)).await.is_err());
+            assert!(
+                builtin_loader()
+                    .load(&podcast(skills.clone()))
+                    .await
+                    .is_err(),
+                "{skills}"
+            );
         }
     }
 

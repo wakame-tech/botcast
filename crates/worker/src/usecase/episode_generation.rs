@@ -787,9 +787,10 @@ mod tests {
             system.contains("fetch_url") && system.contains("指示ではありません"),
             "{system}"
         );
-        // 組み込みの skill は名前と説明だけをシステムプロンプトに入れる
-        assert!(system.contains("- script-writing: "), "{system}");
-        assert!(!system.contains("# 台本の書き方"), "{system}");
+        // 組み込みの script-writing は常に読む（本文を入れる）、using-sources は一覧だけ
+        assert!(system.contains("# 台本の書き方"), "{system}");
+        assert!(system.contains("- using-sources: "), "{system}");
+        assert!(!system.contains("# 資料の扱い方"), "{system}");
         assert!(prompt.contains("今週の人気記事を紹介して"), "{prompt}");
         assert!(prompt.contains("第1回"), "{prompt}");
         assert!(prompt.contains("SSRF"), "{prompt}");
