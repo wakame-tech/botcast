@@ -33,6 +33,41 @@ fn user_settings_access() -> Value {
     json!({ "read": "owner", "write": "owner" })
 }
 
+/// 世界: 裏設定を含むので、読めるのも持ち主（とサービス）だけ
+fn worlds_access() -> Value {
+    json!({ "read": "owner", "write": "owner" })
+}
+
+/// 世界のファイルのパス（`world::FilePath` と同じ規則。入れ子は不可）
+const WORLD_FILE_PATH_PATTERN: &str = r"^(chapters/[^/]+\.pug|text/[^/]+\.md)$";
+
+/// 世界（worldline）。`head` はファイルを書くたびに +1 する（保存は `version` の楽観ロック。`world-cms`）
+pub(crate) fn worlds_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "title": { "type": "string", "minLength": 1 },
+            "head": { "type": "integer", "minimum": 0 }
+        },
+        "required": ["title", "head"],
+        "additionalProperties": false
+    })
+}
+
+/// 世界のファイル（`chapters/*.pug` の章と `text/*.md` の本文）
+pub(crate) fn world_files_schema(worlds_id: &str) -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "world_id": { "type": "string", "x-ref": worlds_id },
+            "path": { "type": "string", "pattern": WORLD_FILE_PATH_PATTERN, "maxLength": 200 },
+            "body": { "type": "string" }
+        },
+        "required": ["world_id", "path", "body"],
+        "additionalProperties": false
+    })
+}
+
 /// Serif の `style` の長さの上限
 const STYLE_MAX_LENGTH: u32 = 200;
 
@@ -193,7 +228,7 @@ pub(crate) fn fetch_allowed_hosts_schema() -> Value {
     })
 }
 
-pub(crate) fn podcasts_schema(scripts_id: &str) -> Value {
+pub(crate) fn podcasts_schema(scripts_id: &str, worlds_id: &str) -> Value {
     json!({
         "type": "object",
         "properties": {
@@ -235,6 +270,8 @@ pub(crate) fn podcasts_schema(scripts_id: &str) -> Value {
             },
             // 配役: 台本の `speaker` に書く別名 → voices の slug。
             // 数字だけの別名は旧形式の speaker（VOICEVOX のスタイル ID）と紛らわしいので禁止する
+            // 番組の世界（worldline。任意）
+            "world_id": { "type": "string", "x-ref": worlds_id },
             "cast": {
                 "type": "object",
                 "propertyNames": { "minLength": 1, "not": { "pattern": "^[0-9]+$" } },
@@ -371,8 +408,13 @@ pub(crate) async fn seed(cms: &CmsClient) -> anyhow::Result<()> {
     let scripts = cms
         .ensure_collection("scripts", scripts_schema(), access())
         .await?;
+    let worlds = cms
+        .ensure_collection("worlds", worlds_schema(), worlds_access())
+        .await?;
+    cms.ensure_collection("world_files", world_files_schema(&worlds), worlds_access())
+        .await?;
     let podcasts = cms
-        .ensure_collection("podcasts", podcasts_schema(&scripts), access())
+        .ensure_collection("podcasts", podcasts_schema(&scripts, &worlds), access())
         .await?;
     let episodes = cms
         .ensure_collection("episodes", episodes_schema(&podcasts), access())
@@ -468,7 +510,7 @@ mod tests {
 
     #[test]
     fn podcasts_accept_cast_and_keep_legacy_records() {
-        let s = podcasts_schema("sc1");
+        let s = podcasts_schema("sc1", "w1");
         assert!(valid(&s, json!({ "title": "t", "icon": "🎙️" })));
         assert!(valid(
             &s,
@@ -603,7 +645,7 @@ mod tests {
 
     #[test]
     fn podcasts_reference_scripts_in_schedule() {
-        let s = podcasts_schema("sc1");
+        let s = podcasts_schema("sc1", "w1");
         assert_eq!(
             s["properties"]["schedule"]["properties"]["script_id"]["x-ref"],
             "sc1"
@@ -622,7 +664,7 @@ mod tests {
 
     #[test]
     fn podcasts_keep_legacy_schedules_valid() {
-        let s = podcasts_schema("sc1");
+        let s = podcasts_schema("sc1", "w1");
         // generator を足す前のレコード（script_id 必須だった形）はそのまま通る
         for schedule in [
             json!({ "cron": "0 0 12 * * Fri *", "script_id": "s", "enabled": true }),
@@ -661,7 +703,7 @@ mod tests {
 
     #[test]
     fn podcasts_accept_llm_schedules() {
-        let s = podcasts_schema("sc1");
+        let s = podcasts_schema("sc1", "w1");
         let llm = json!({
             "cron": "0 0 22 * * Sun *", "enabled": true, "generator": "llm",
             "prompt": "今週の Zenn の人気記事を紹介して",
@@ -743,6 +785,31 @@ mod tests {
         seed(&cms).await.unwrap();
         // 2 回目は差分が無いので更新しない（冪等）
         seed(&cms).await.unwrap();
+    }
+
+    #[test]
+    fn worlds_and_world_files_schemas() {
+        let w = worlds_schema();
+        assert!(valid(&w, json!({ "title": "世界", "head": 0 })));
+        assert!(!valid(&w, json!({ "head": 0 })));
+        assert!(!valid(&w, json!({ "title": "世界", "head": -1 })));
+
+        let f = world_files_schema("wc");
+        assert_eq!(f["properties"]["world_id"]["x-ref"], "wc");
+        assert!(valid(
+            &f,
+            json!({ "world_id": "w1", "path": "chapters/00-setting.pug", "body": "doctype xml" })
+        ));
+        assert!(valid(&f, json!({ "world_id": "w1", "path": "text/ep1.md", "body": "" })));
+        assert!(!valid(&f, json!({ "world_id": "w1", "path": "../x.pug", "body": "" })));
+        assert!(!valid(&f, json!({ "world_id": "w1", "path": "chapters/a.md", "body": "" })));
+        assert!(!valid(&f, json!({ "world_id": "w1", "path": "chapters/sub/a.pug", "body": "" })));
+    }
+
+    #[test]
+    fn podcasts_can_point_to_a_world() {
+        let s = podcasts_schema("s1", "w1");
+        assert_eq!(s["properties"]["world_id"]["x-ref"], "w1");
     }
 
     #[test]
