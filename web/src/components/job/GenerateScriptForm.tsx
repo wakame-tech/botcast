@@ -1,6 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { useEnqueueJob } from "@/lib/worker_client";
+import { useEnqueueJob } from "@/lib/job_client";
 import { useState } from "react";
 
 interface GenerateScriptFormProps {

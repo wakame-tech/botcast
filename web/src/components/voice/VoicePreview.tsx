@@ -7,7 +7,7 @@ import {
 	MAX_PREVIEW_TAKES,
 	MAX_PREVIEW_TEXT_CHARS,
 	createVoicePreviews,
-} from "@/lib/worker_client";
+} from "@/lib/job_client";
 import { useEffect, useRef, useState } from "react";
 
 /**
@@ -27,15 +27,6 @@ interface Take {
 	elapsedMs: number;
 }
 
-const base64ToBlob = (base64: string, contentType: string): Blob => {
-	const binary = atob(base64);
-	const bytes = new Uint8Array(binary.length);
-	for (let i = 0; i < binary.length; i++) {
-		bytes[i] = binary.charCodeAt(i);
-	}
-	return new Blob([bytes], { type: contentType });
-};
-
 interface VoicePreviewProps {
 	voiceId: string;
 	/** テイクを参照音声にするときに、声の seed をそのテイクの seed にする (ファイルのアップロードより先に呼ぶ) */
@@ -44,7 +35,7 @@ interface VoicePreviewProps {
 
 /**
  * 声の試聴を作る (持ち主だけ)。同じ本文を seed を変えて何回か合成し、聞き比べて選んだテイクを
- * 参照音声 (ref_audio) か試聴用の音声 (sample) にする。テイクは保存されない (ページを離れると消える)
+ * 参照音声 (ref_audio) か試聴用の音声 (sample) にする。テイクはジョブの出力に置かれ、1 時間ほどで消える
  */
 export function VoicePreview({ voiceId, onSetSeed }: VoicePreviewProps) {
 	const [text, setText] = useState(DEFAULT_PREVIEW_TEXT);
@@ -81,7 +72,7 @@ export function VoicePreview({ voiceId, onSetSeed }: VoicePreviewProps) {
 		clearTakes();
 		const controller = new AbortController();
 		abort.current = controller;
-		// 1 テイクずつ頼む (1 回の HTTP を短くし、できたテイクから聞けるようにする)
+		// 1 テイクずつジョブにする (できたテイクから聞けるようにする)
 		try {
 			for (let i = 0; i < total; i++) {
 				setProgress({ done: i, total });
@@ -90,11 +81,10 @@ export function VoicePreview({ voiceId, onSetSeed }: VoicePreviewProps) {
 					{ text: text.trim() || undefined, count: 1 },
 					controller.signal,
 				);
-				const added = res.takes.map((t) => {
-					const blob = base64ToBlob(t.audioBase64, t.contentType);
-					const url = URL.createObjectURL(blob);
+				const added = res.map((t) => {
+					const url = URL.createObjectURL(t.blob);
 					urls.current.push(url);
-					return { seed: t.seed, blob, url, elapsedMs: t.elapsedMs };
+					return { seed: t.seed, blob: t.blob, url, elapsedMs: t.elapsedMs };
 				});
 				setTakes((prev) => [...prev, ...added]);
 			}

@@ -3,7 +3,7 @@ import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { $cms, CMS_TENANT, toRecordData } from "@/lib/cms_client";
-import { useEnqueueJob } from "@/lib/worker_client";
+import { useEnqueueJob } from "@/lib/job_client";
 import { useState } from "react";
 
 interface NewEpisodeFormProps {
