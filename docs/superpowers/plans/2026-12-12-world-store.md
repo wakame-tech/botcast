@@ -2785,6 +2785,8 @@ git commit -m "docs: 世界の保存の crate と約束を書く"
 
 ### 実物でしか分からないこと（`--ignored` のテストで確かめる）
 
+> **2026-12-12 に実物で確認済み**（`world-artifacts` の `against_artifacts`、namespace `botcast-test`）: 作った repo（最初の commit を push 済み）を `--depth 1` で clone でき、浅い clone からの push も通り、先を越された push は標準の git と同じく `! [rejected] HEAD -> main (fetch first)` で断られた（楽観ロックが成り立つ）
+
 - 2 つの clone から続けて push したとき、後の方が断られるか（文書に無い。断られないなら楽観ロックが成り立たない）
 - 空の repo を clone できるか（できなくても困らないように、`create` で空の最初の commit を push する）
 - `--depth 1` の clone と、そこからの push が通るか（`filter` は非対応と文書にある）
