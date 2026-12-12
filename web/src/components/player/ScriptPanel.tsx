@@ -58,7 +58,7 @@ export const speakersOf = (lines: Line[], sections: Section[]) => {
 		if (found === -1) {
 			return undefined;
 		}
-		cursor = found;
+		cursor = Math.max(cursor, found);
 		const section = sections[found];
 		return section?.type === "Serif" ? section.speaker : undefined;
 	});

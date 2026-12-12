@@ -23,6 +23,7 @@ const UNSUPPORTED_KEYWORDS: &[&str] = &[
     "exclusiveMinimum",
     "exclusiveMaximum",
     "multipleOf",
+    "pattern",
     "x-ref",
 ];
 
@@ -339,5 +340,26 @@ mod tests {
         .unwrap();
         apply_script(&mut data, &script).unwrap();
         assert_eq!(data["title"], "新");
+    }
+
+    #[test]
+    fn output_schema_has_no_unsupported_keywords() {
+        fn walk(v: &Value, found: &mut Vec<String>) {
+            match v {
+                Value::Object(o) => {
+                    for (k, x) in o {
+                        if UNSUPPORTED_KEYWORDS.contains(&k.as_str()) {
+                            found.push(k.clone());
+                        }
+                        walk(x, found);
+                    }
+                }
+                Value::Array(a) => a.iter().for_each(|x| walk(x, found)),
+                _ => {}
+            }
+        }
+        let mut found = vec![];
+        walk(&script_output_schema(), &mut found);
+        assert!(found.is_empty(), "{found:?}");
     }
 }

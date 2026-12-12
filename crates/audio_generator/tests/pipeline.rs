@@ -570,6 +570,31 @@ async fn overlays_and_layers_are_mixed_on_the_main_track() {
     assert!(result.out_path.exists());
     let mp3 = wav_duration_of_mp3(&result.out_path);
     assert!((mp3 - 2.5).abs() < 0.1, "{mp3}");
+    // 1.0〜1.5 秒は本線が無音で、相づちとレイヤだけが鳴る（混ぜ損ねると無音になる）
+    let max = max_volume_db(&result.out_path, 1.05, 0.4);
+    assert!(max > -40.0, "{max}");
+}
+
+/// mp3 の `start` 秒から `secs` 秒の最大音量（dB。ffmpeg の volumedetect）
+fn max_volume_db(path: &Path, start: f64, secs: f64) -> f64 {
+    let out = std::process::Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-ss",
+            &start.to_string(),
+            "-t",
+            &secs.to_string(),
+            "-i",
+        ])
+        .arg(path)
+        .args(["-af", "volumedetect", "-f", "null", "-"])
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&out.stderr);
+    log.lines()
+        .find_map(|l| l.split("max_volume:").nth(1))
+        .and_then(|v| v.trim().trim_end_matches("dB").trim().parse().ok())
+        .unwrap_or(f64::NEG_INFINITY)
 }
 
 /// mp3 の長さ（ffprobe）
