@@ -5,6 +5,8 @@
 //!     `script-writing` は常に読む、`using-sources` は必要なときに読む
 //!   - `{ source: "github", repo, ref?, path?, include?, always? }`: 公開 GitHub repo の `<path>/<name>/SKILL.md`。
 //!     `always` なら本文を最初からシステムプロンプトに入れる
+//!   - `{ source: "cms", skill_id, always? }`: 番組の持ち主が CMS の `skills`（持ち主だけが読める）に書いた skill。
+//!     持ち主として読み、レコードの持ち主が番組の持ち主と同じことを確かめる
 //!   - 空のリストなら skill を使わない。組み込みの行を消せば組み込みは使わない
 //! - 持ち主が自己責任で足す。読めない読み込み元があればジョブを失敗させる（黙って飛ばさない）
 //! - GitHub は API の tree で種類・大きさを確かめてから、commit の SHA で固定した raw を取る。
@@ -72,6 +74,50 @@ pub(crate) enum SkillSource {
         #[serde(default)]
         always: bool,
     },
+    Cms {
+        skill_id: String,
+        #[serde(default)]
+        always: bool,
+    },
+}
+
+/// CMS の `skills`（持ち主の skill）
+pub(crate) const SKILLS_COLLECTION: &str = "skills";
+
+/// 持ち主の skill を CMS から読む窓口（テストで差し替える）
+#[async_trait]
+pub(crate) trait OwnerSkills: Send + Sync {
+    /// `owner` として `skills` のレコードを読む（無い・読めなければ `None`）
+    async fn skill_as(&self, skill_id: &str, owner: &str) -> anyhow::Result<Option<Value>>;
+}
+
+#[async_trait]
+impl OwnerSkills for super::cms_client::CmsClient {
+    async fn skill_as(&self, skill_id: &str, owner: &str) -> anyhow::Result<Option<Value>> {
+        self.get_record_as(SKILLS_COLLECTION, skill_id, owner).await
+    }
+}
+
+/// CMS の `skills` のレコードを skill にする（持ち主が `owner` でなければ失敗）
+fn skill_from_record(record: &Value, owner: &str) -> anyhow::Result<Skill> {
+    ensure!(
+        record["owner_id"].as_str() == Some(owner),
+        "the skill is not owned by the podcast owner"
+    );
+    let data = &record["data"];
+    let text = |k: &str| {
+        data[k]
+            .as_str()
+            .map(str::to_string)
+            .with_context(|| format!("the skill has no {k}"))
+    };
+    Ok(Skill {
+        name: text("name")?,
+        description: text("description")?,
+        body: text("body")?,
+        files: BTreeMap::new(),
+        always: false,
+    })
 }
 
 /// 読み込んだ skill と、どこから読んだか
@@ -119,6 +165,7 @@ impl TreeEntry {
 /// 本番の [`SkillLoader`]: 組み込みと公開 GitHub repo
 pub(crate) struct PodcastSkills {
     pub github: Arc<dyn GitHubFiles>,
+    pub cms: Arc<dyn OwnerSkills>,
 }
 
 #[async_trait]
@@ -151,9 +198,14 @@ impl PodcastSkills {
         let mut merged: BTreeMap<String, Skill> = BTreeMap::new();
         let mut labels = vec![];
         for (i, source) in sources.iter().enumerate() {
-            let (skills, label) = self.load_source(source).await.with_context(|| {
-                format!("skills[{i}] を読めませんでした（番組の skills の設定を確かめてください）")
-            })?;
+            let (skills, label) = self
+                .load_source(source, podcast["owner_id"].as_str())
+                .await
+                .with_context(|| {
+                    format!(
+                        "skills[{i}] を読めませんでした（番組の skills の設定を確かめてください）"
+                    )
+                })?;
             for skill in skills.into_skills() {
                 merged.insert(skill.name.clone(), skill);
             }
@@ -165,7 +217,11 @@ impl PodcastSkills {
         })
     }
 
-    async fn load_source(&self, source: &SkillSource) -> anyhow::Result<(SkillSet, String)> {
+    async fn load_source(
+        &self,
+        source: &SkillSource,
+        owner: Option<&str>,
+    ) -> anyhow::Result<(SkillSet, String)> {
         match source {
             SkillSource::Builtin {} => Ok((builtin_skills(), "builtin".into())),
             SkillSource::Github {
@@ -193,6 +249,19 @@ impl PodcastSkills {
                     .map(|s| s.always(*always))
                     .collect();
                 Ok((SkillSet::new(skills)?, format!("github:{repo}@{sha}")))
+            }
+            SkillSource::Cms { skill_id, always } => {
+                let owner = owner.context("番組の持ち主がいません")?;
+                ensure!(
+                    super::voice_preview::is_valid_record_id(skill_id),
+                    "invalid skill_id {skill_id:?}"
+                );
+                let record =
+                    self.cms.skill_as(skill_id, owner).await?.with_context(|| {
+                        format!("skill {skill_id} が見つからないか、読めません")
+                    })?;
+                let skill = skill_from_record(&record, owner)?.always(*always);
+                Ok((SkillSet::new(vec![skill])?, format!("cms:{skill_id}")))
             }
         }
     }
@@ -497,6 +566,79 @@ pub(crate) mod tests {
     pub(crate) fn builtin_loader() -> PodcastSkills {
         PodcastSkills {
             github: Arc::new(FakeGitHub::default()),
+            cms: Arc::new(FakeOwnerSkills::default()),
+        }
+    }
+
+    /// `skill_id` → レコード
+    #[derive(Default)]
+    pub(crate) struct FakeOwnerSkills(pub BTreeMap<String, Value>);
+
+    #[async_trait]
+    impl OwnerSkills for FakeOwnerSkills {
+        async fn skill_as(&self, skill_id: &str, owner: &str) -> anyhow::Result<Option<Value>> {
+            // CMS の read: owner と同じく、持ち主でなければ読めない
+            Ok(self
+                .0
+                .get(skill_id)
+                .filter(|r| r["owner_id"].as_str() == Some(owner))
+                .cloned())
+        }
+    }
+
+    fn owner_skill(owner: &str, name: &str) -> Value {
+        json!({ "id": name, "owner_id": owner, "data": {
+            "name": name, "description": format!("{name} の手引き"), "body": format!("{name} の本文")
+        } })
+    }
+
+    #[tokio::test]
+    async fn cms_skills_are_read_as_the_podcast_owner() {
+        let loader = PodcastSkills {
+            github: Arc::new(FakeGitHub::default()),
+            cms: Arc::new(FakeOwnerSkills(BTreeMap::from([
+                ("mine".to_string(), owner_skill("user:a", "my-tone")),
+                ("theirs".to_string(), owner_skill("user:b", "their-tone")),
+            ]))),
+        };
+        let mut p = podcast(json!([
+            { "source": "builtin" },
+            { "source": "cms", "skill_id": "mine", "always": true }
+        ]));
+        p["owner_id"] = json!("user:a");
+        let loaded = loader.load(&p).await.unwrap();
+        assert_eq!(loaded.sources, vec!["builtin", "cms:mine"]);
+        assert!(loaded.set.get_skill("my-tone").unwrap().always);
+
+        // 他人の skill・無い skill・不正な ID・持ち主のいない番組は失敗
+        for (owner, id) in [
+            (Some("user:a"), "theirs"),
+            (Some("user:a"), "nope"),
+            (Some("user:a"), "../x"),
+            (None, "mine"),
+        ] {
+            let mut p = podcast(json!([{ "source": "cms", "skill_id": id }]));
+            if let Some(owner) = owner {
+                p["owner_id"] = json!(owner);
+            }
+            assert!(loader.load(&p).await.is_err(), "{owner:?} {id}");
+        }
+        // レコードの持ち主が違えば読めても使わない（CMS の権限に頼り切らない）
+        let leaky = PodcastSkills {
+            github: Arc::new(FakeGitHub::default()),
+            cms: Arc::new(LeakySkills),
+        };
+        let mut p = podcast(json!([{ "source": "cms", "skill_id": "x" }]));
+        p["owner_id"] = json!("user:a");
+        assert!(leaky.load(&p).await.is_err());
+    }
+
+    struct LeakySkills;
+
+    #[async_trait]
+    impl OwnerSkills for LeakySkills {
+        async fn skill_as(&self, _: &str, _: &str) -> anyhow::Result<Option<Value>> {
+            Ok(Some(owner_skill("user:b", "x")))
         }
     }
 
@@ -587,6 +729,7 @@ pub(crate) mod tests {
     async fn sources_stack_and_later_ones_win_by_name() {
         let mine = "---\nname: script-writing\ndescription: 自分の書き方\n---\n自分版\n".as_bytes();
         let loader = PodcastSkills {
+            cms: Arc::new(FakeOwnerSkills::default()),
             github: Arc::new(FakeGitHub::with(&[
                 ("script-writing/SKILL.md", "100644", mine),
                 ("tone/SKILL.md", "100644", &md("tone")),

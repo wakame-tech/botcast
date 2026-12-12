@@ -10,6 +10,7 @@ import { UserSettingsForm } from "@/components/user/UserSettingsForm";
 import { CmsPlayButton } from "@/components/voice/VoiceAudio";
 import { VoiceIcon } from "@/components/voice/VoiceIcon";
 import { useSession } from "@/hooks/useSession";
+import { useSkills } from "@/hooks/useSkills";
 import { useVoices } from "@/hooks/useVoices";
 import {
 	$cms,
@@ -31,6 +32,7 @@ const TABS: { tab: MyPageTab; label: string }[] = [
 	{ tab: "podcasts", label: "番組" },
 	{ tab: "scripts", label: "スクリプト" },
 	{ tab: "voices", label: "声" },
+	{ tab: "skills", label: "skill" },
 	{ tab: "jobs", label: "ジョブ" },
 	{ tab: "settings", label: "設定" },
 ];
@@ -80,7 +82,7 @@ function OtherUser({ userId }: { userId: string }) {
 	);
 }
 
-/** マイページ: タブで 番組 / スクリプト / 声 / ジョブ / 設定 */
+/** マイページ: タブで 番組 / スクリプト / 声 / skill / ジョブ / 設定 */
 function MyPage({ userId }: { userId: string }) {
 	const { tab = "podcasts" } = Route.useSearch();
 	const { data: me } = $cms.useQuery("get", "/t/{tenantId}/users/me", {
@@ -121,6 +123,7 @@ function MyPage({ userId }: { userId: string }) {
 				{tab === "podcasts" && <PodcastsTab userId={userId} />}
 				{tab === "scripts" && <ScriptsTab userId={userId} />}
 				{tab === "voices" && <VoicesTab />}
+				{tab === "skills" && <SkillsTab />}
 				{tab === "jobs" && <JobList />}
 				{tab === "settings" && (
 					<div className="grid max-w-xl gap-10">
@@ -316,6 +319,48 @@ function VoicesTab() {
 							) : (
 								<span className="text-sm text-muted-foreground">試聴なし</span>
 							)}
+						</li>
+					))}
+				</ul>
+			)}
+		</>
+	);
+}
+
+/** 自分の skill (LLM で台本を作るときの手引き。番組の「LLM の設定」で付ける) */
+function SkillsTab() {
+	const { list: skills, isPending } = useSkills();
+	return (
+		<>
+			<div className="flex justify-end">
+				<Button asChild>
+					<Link to="/skills/new">skill を作る</Link>
+				</Button>
+			</div>
+			{isPending ? (
+				<SkeletonRows />
+			) : skills.length === 0 ? (
+				<EmptyState title="まだ skill がありません">
+					番組の口調やコーナーの決まりなどを skill に書き、番組の編集画面の「LLM
+					の設定」で付けると、LLM
+					が台本を書くときに読みます。自分だけが読めます。
+				</EmptyState>
+			) : (
+				<ul className="m-0 mt-4 list-none divide-y divide-border p-0">
+					{skills.map((skill) => (
+						<li key={skill.id} className="py-4">
+							<Link
+								to="/skills/$skillId"
+								params={{ skillId: skill.id }}
+								className="group block"
+							>
+								<span className="block font-mono font-medium group-hover:text-brand-ink">
+									{skill.name}
+								</span>
+								<span className="block text-sm text-muted-foreground">
+									{skill.description}
+								</span>
+							</Link>
 						</li>
 					))}
 				</ul>

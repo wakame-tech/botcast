@@ -425,11 +425,12 @@ pub(crate) struct EpisodeGenerationService {
 impl EpisodeGenerationService {
     pub(crate) fn new(cms: Arc<CmsClient>, worlds: Arc<dyn WorldContexts>) -> Self {
         Self {
-            cms,
             worlds,
             skills: Arc::new(PodcastSkills {
                 github: Arc::new(GitHubHttp::new()),
+                cms: cms.clone(),
             }),
+            cms,
         }
     }
 

@@ -1,5 +1,7 @@
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NativeSelect } from "@/components/ui/native-select";
+import { useSkills } from "@/hooks/useSkills";
 import {
 	BUILTIN_SKILL_NAMES,
 	type PodcastSkills,
@@ -25,7 +27,8 @@ export type SkillRow =
 			/** 使う skill の名前 (カンマ区切り。空なら全部) */
 			include: string;
 			always: boolean;
-	  };
+	  }
+	| { key: number; source: "cms"; skillId: string; always: boolean };
 
 let nextKey = 0;
 
@@ -40,20 +43,34 @@ const githubRow = (): SkillRow => ({
 	always: false,
 });
 
+const cmsRow = (): SkillRow => ({
+	key: nextKey++,
+	source: "cms",
+	skillId: "",
+	always: false,
+});
+
 /** 保存した値から行を作る。値が無ければ組み込みの 1 行 */
 export const skillRows = (skills?: PodcastSkills): SkillRow[] =>
 	(skills ?? [{ source: "builtin" }]).map((s) =>
 		s.source === "builtin"
 			? builtinRow()
-			: {
-					key: nextKey++,
-					source: "github",
-					repo: s.repo,
-					ref: s.ref ?? "",
-					path: s.path ?? "",
-					include: (s.include ?? []).join(", "),
-					always: s.always ?? false,
-				},
+			: s.source === "cms"
+				? {
+						key: nextKey++,
+						source: "cms",
+						skillId: s.skill_id,
+						always: s.always ?? false,
+					}
+				: {
+						key: nextKey++,
+						source: "github",
+						repo: s.repo,
+						ref: s.ref ?? "",
+						path: s.path ?? "",
+						include: (s.include ?? []).join(", "),
+						always: s.always ?? false,
+					},
 	);
 
 const splitNames = (text: string) =>
@@ -82,6 +99,13 @@ export const skillsFromRows = (
 			continue;
 		}
 		const at = `${i + 1} 行目`;
+		if (row.source === "cms") {
+			if (!row.skillId) return { error: `${at}: skill を選んでください` };
+			const source: SkillSource = { source: "cms", skill_id: row.skillId };
+			if (row.always) source.always = true;
+			value.push(source);
+			continue;
+		}
 		const repo = row.repo.trim();
 		const ref = row.ref.trim();
 		const path = row.path.trim().replace(/\/+$/, "");
@@ -128,7 +152,8 @@ export function SkillsField({ rows, onChange, error }: SkillsFieldProps) {
 		next[i + by] = a;
 		onChange(next);
 	};
-	const hasExternal = rows.some((r) => r.source !== "builtin");
+	const hasExternal = rows.some((r) => r.source === "github");
+	const { list: mySkills } = useSkills();
 	const hasBuiltin = rows.some((r) => r.source === "builtin");
 
 	return (
@@ -152,7 +177,9 @@ export function SkillsField({ rows, onChange, error }: SkillsFieldProps) {
 						<span className="flex-1 text-sm font-medium">
 							{row.source === "builtin"
 								? `組み込み (${BUILTIN_SKILL_NAMES.join(", ")})`
-								: "公開 GitHub repo"}
+								: row.source === "cms"
+									? "自分の skill"
+									: "公開 GitHub repo"}
 						</span>
 						<Button
 							type="button"
@@ -183,7 +210,39 @@ export function SkillsField({ rows, onChange, error }: SkillsFieldProps) {
 							削除
 						</Button>
 					</div>
-					{row.source === "builtin" ? (
+					{row.source === "cms" ? (
+						<div className="grid gap-2">
+							<NativeSelect
+								aria-label="自分の skill"
+								value={row.skillId}
+								onChange={(e) => update(row.key, { skillId: e.target.value })}
+							>
+								<option value="">選ぶ</option>
+								{row.skillId && !mySkills.some((s) => s.id === row.skillId) && (
+									<option value={row.skillId}>
+										(見つからない skill: {row.skillId})
+									</option>
+								)}
+								{mySkills.map((s) => (
+									<option key={s.id} value={s.id}>
+										{s.name}: {s.description}
+									</option>
+								))}
+							</NativeSelect>
+							<label className="flex items-center gap-2 text-xs">
+								<input
+									type="checkbox"
+									className="h-4 w-4 accent-[#14b8a6]"
+									checked={row.always}
+									onChange={(e) =>
+										update(row.key, { always: e.target.checked })
+									}
+								/>
+								常に読む (本文を最初から LLM に渡す。番組の方針などに。合計 32KB
+								まで)
+							</label>
+						</div>
+					) : row.source === "builtin" ? (
 						<span className="text-xs text-muted-foreground">
 							script-writing (構成・掛け合い・読み上げ向けの書き方) は常に読み、
 							using-sources (資料・お便りの扱い方) は必要なときに読みます
@@ -247,6 +306,15 @@ export function SkillsField({ rows, onChange, error }: SkillsFieldProps) {
 						＋ 組み込み
 					</Button>
 				)}
+				<Button
+					type="button"
+					variant="outline"
+					size="sm"
+					disabled={rows.length >= MAX_SOURCES}
+					onClick={() => onChange([...rows, cmsRow()])}
+				>
+					＋ 自分の skill
+				</Button>
 				<Button
 					type="button"
 					variant="outline"

@@ -61,7 +61,36 @@ export type SkillSource =
 			include?: string[];
 			/** 本文を最初から LLM に渡す (読み飛ばされては困る方針など) */
 			always?: boolean;
+	  }
+	| {
+			/** 自分の skill (CMS の `skills`。持ち主だけが読める) */
+			source: "cms";
+			skill_id: string;
+			always?: boolean;
 	  };
+
+/** 自分の skill (CMS の `skills`。台本生成の LLM の手引き。持ち主だけが読める) */
+export interface UserSkill {
+	id: string;
+	/** 英小文字・数字・ハイフン */
+	name: string;
+	/** いつ読むかが分かる 1 行の説明 (LLM に一覧として見せる) */
+	description: string;
+	/** 本文 (Markdown) */
+	body: string;
+	owner_id: string | null;
+}
+
+export function recordToSkill(record: CmsRecord): UserSkill {
+	const d = record.data as Record<string, unknown>;
+	return {
+		id: record.id,
+		name: (d.name as string) ?? "",
+		description: (d.description as string) ?? "",
+		body: (d.body as string) ?? "",
+		owner_id: record.owner_id,
+	};
+}
 
 /**
  * 番組の skill: 読み込み元のリスト (上から重ね、同じ名前は下が優先)。
