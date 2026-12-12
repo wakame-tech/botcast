@@ -156,7 +156,7 @@ cd web && npm run check
   - frontmatter の `name`・`description` は 1 行（YAML の `>`・`|` は不可）。説明に制御文字は不可
   - 実物の GitHub への確認: `cargo test -p worker -- --ignored github_against_real_repo`
 - LLM のプロンプトは番組の ID・題名・説明（`podcast_profile`）から組み立てる。持ち主の指示（`schedule.prompt`・手での再生成の `prompt`）は任意で、無ければ題名・説明と skill に沿って書かせる（`owner_instruction`）。番組ごとの決まりは skill に書く
-- 次の段（#195）: Cloudflare Artifacts を skill の読み込み元に足す（repo 名は持ち主が書ける項目から取らない）
+- skill の読み込み元は組み込み・CMS・GitHub（公開・非公開）まで。Cloudflare Artifacts は bot が暗黙に管理する世界（pug）専用で、skill の読み込み元にはしない（#195 で決定）
 
 ## Web の取得（fetch_url・schedule.sources）
 
