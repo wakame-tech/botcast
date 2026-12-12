@@ -4,6 +4,8 @@
 //! - repo の名前は `worlds` のレコード ID から [`repo_name`] で決める。ジョブの引数や持ち主が書ける項目からは受け取らない
 //!   （Cloudflare の API トークンは namespace の全 repo を開けるので、権限の境界は「持ち主として `worlds` を読めたか」だけ）
 //! - 世界を開く道はここの [`WorldAccess::open_as`] だけにする（ハンドラーごとに持ち主を確かめない）
+//! - 開けるのは持ち主と、持ち主が `readers` に入れたユーザー。`worlds` は CMS では `read: owner` なので、
+//!   worker はレコードをサービスとして読み、ここで持ち主・`readers` を確かめる
 
 use super::cms_client::CmsClient;
 use async_trait::async_trait;
@@ -30,26 +32,43 @@ pub fn repo_name(world_id: &str) -> anyhow::Result<String> {
 pub(crate) struct WorldInfo {
     pub owner_id: Option<String>,
     pub timezone: Option<String>,
+    /// 持ち主のほかに世界を読めるユーザー（`user:xxxx`）
+    pub readers: Vec<String>,
 }
 
-/// 世界の持ち主として `worlds` のレコードを読む窓口（本番は CMS、テストはフェイク）
+impl WorldInfo {
+    /// `user` が開いてよい世界か（持ち主か `readers` にいる）
+    fn readable_by(&self, user: &str) -> bool {
+        self.owner_id.as_deref() == Some(user) || self.readers.iter().any(|r| r == user)
+    }
+}
+
+/// `worlds` のレコードを読む窓口（本番は CMS、テストはフェイク）
 #[async_trait]
 pub(crate) trait WorldRecords: Send + Sync {
-    /// `owner` として読めたら、そのレコード
-    async fn world_as(&self, owner: &str, world_id: &str) -> anyhow::Result<Option<WorldInfo>>;
+    /// サービスとして読んだレコード（無ければ `None`）。誰が開けるかは [`WorldAccess::open_as`] が確かめる
+    async fn world(&self, world_id: &str) -> anyhow::Result<Option<WorldInfo>>;
     /// `owner` の世界を作り、ID を返す
     async fn create_world_as(&self, owner: &str, title: &str) -> anyhow::Result<String>;
 }
 
 #[async_trait]
 impl WorldRecords for CmsClient {
-    async fn world_as(&self, owner: &str, world_id: &str) -> anyhow::Result<Option<WorldInfo>> {
+    async fn world(&self, world_id: &str) -> anyhow::Result<Option<WorldInfo>> {
         Ok(self
-            .get_record_as(WORLDS, world_id, owner)
+            .get_record_as_service(WORLDS, world_id)
             .await?
             .map(|r| WorldInfo {
                 owner_id: r["owner_id"].as_str().map(str::to_string),
                 timezone: r["data"]["timezone"].as_str().map(str::to_string),
+                readers: r["data"]["readers"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             }))
     }
 
@@ -59,7 +78,7 @@ impl WorldRecords for CmsClient {
     }
 }
 
-/// 持ち主の確認を済ませた世界（repo の名前）
+/// 読めることの確認を済ませた世界（repo の名前）
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OpenWorld {
     pub repo: String,
@@ -73,18 +92,15 @@ pub(crate) struct WorldAccess {
 }
 
 impl WorldAccess {
-    /// `owner` の世界なら開く。無い・読めない・他人の世界はエラー（どれかは言わない）
-    pub(crate) async fn open_as(&self, owner: &str, world_id: &str) -> anyhow::Result<OpenWorld> {
+    /// `user` が持ち主か `readers` にいる世界なら開く。無い・読めない世界はエラー（どれかは言わない）。
+    /// 世界の書き込みの道は無い（取り込みは [`Self::create`] で作った持ち主の世界だけ）
+    pub(crate) async fn open_as(&self, user: &str, world_id: &str) -> anyhow::Result<OpenWorld> {
         let repo = repo_name(world_id)?;
-        // CMS の read: owner に加えて、持ち主を確かめる（管理者・サービスでも他人の世界は開かない）
-        let found = self
-            .records
-            .world_as(owner, world_id)
-            .await?
-            .unwrap_or_default();
+        // サービスとして読むので、持ち主・readers をここで必ず確かめる（管理者・サービスでも他人の世界は開かない）
+        let found = self.records.world(world_id).await?.unwrap_or_default();
         anyhow::ensure!(
-            found.owner_id.as_deref() == Some(owner),
-            "世界が見つからないか、ジョブを積んだ人の世界ではありません"
+            found.readable_by(user),
+            "世界が見つからないか、ジョブを積んだ人が読める世界ではありません"
         );
         Ok(OpenWorld {
             repo,
@@ -199,29 +215,35 @@ pub(crate) mod test_support {
     use std::collections::HashMap;
     use std::sync::Mutex;
 
-    /// ID → 持ち主。`world_as` は持ち主本人にだけ返す（CMS の read: owner と同じ）
+    /// ID → 世界（持ち主・readers）
     #[derive(Default)]
-    pub(crate) struct FakeRecords(pub Mutex<HashMap<String, String>>);
+    pub(crate) struct FakeRecords(pub Mutex<HashMap<String, WorldInfo>>);
+
+    impl FakeRecords {
+        /// `id` の世界の readers を足す
+        pub(crate) fn add_reader(&self, id: &str, user: &str) {
+            if let Some(w) = self.0.lock().unwrap().get_mut(id) {
+                w.readers.push(user.to_string());
+            }
+        }
+    }
 
     #[async_trait]
     impl WorldRecords for FakeRecords {
-        async fn world_as(&self, owner: &str, id: &str) -> anyhow::Result<Option<WorldInfo>> {
-            Ok(self
-                .0
-                .lock()
-                .unwrap()
-                .get(id)
-                .filter(|o| o.as_str() == owner)
-                .map(|o| WorldInfo {
-                    owner_id: Some(o.clone()),
-                    timezone: None,
-                }))
+        async fn world(&self, id: &str) -> anyhow::Result<Option<WorldInfo>> {
+            Ok(self.0.lock().unwrap().get(id).cloned())
         }
 
         async fn create_world_as(&self, owner: &str, _title: &str) -> anyhow::Result<String> {
             let mut m = self.0.lock().unwrap();
             let id = format!("w{}", m.len() + 1);
-            m.insert(id.clone(), owner.to_string());
+            m.insert(
+                id.clone(),
+                WorldInfo {
+                    owner_id: Some(owner.to_string()),
+                    ..Default::default()
+                },
+            );
             Ok(id)
         }
     }
@@ -242,9 +264,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_the_owner_opens_a_world() {
+    async fn the_owner_and_readers_open_a_world() {
+        let records = Arc::new(FakeRecords::default());
         let access = WorldAccess {
-            records: Arc::new(FakeRecords::default()),
+            records: records.clone(),
             store: Arc::new(MemoryWorldStore::default()),
         };
         let id = access.create("user:a", "世界").await.unwrap();
@@ -253,6 +276,13 @@ mod tests {
         assert!(access.load(&world).await.unwrap().files.is_empty());
         assert!(access.open_as("user:b", &id).await.is_err());
         assert!(access.open_as("user:a", "missing").await.is_err());
+        // 持ち主が readers に入れた人は開ける。ほかの人は開けない
+        records.add_reader(&id, "user:b");
+        assert_eq!(
+            access.open_as("user:b", &id).await.unwrap().repo,
+            world.repo
+        );
+        assert!(access.open_as("user:c", &id).await.is_err());
     }
 
     /// fixture を手元の bare repo の世界に写し、本物の worldline で lint する（CMS は使わない）
