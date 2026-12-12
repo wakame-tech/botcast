@@ -76,7 +76,15 @@ pub(crate) fn worlds_schema() -> Value {
         "properties": {
             "title": { "type": "string", "minLength": 1, "maxLength": 200 },
             // 世界の時刻を読むタイムゾーン（IANA 名。無ければ Asia/Tokyo）。worldline の時刻はゾーンなしの現地時刻
-            "timezone": { "type": "string", "minLength": 1, "maxLength": 64 }
+            "timezone": { "type": "string", "minLength": 1, "maxLength": 64 },
+            // 持ち主のほかに世界を読めるユーザー（`user:xxxx`）。worker が台本生成・`act` で世界を開くときに使う
+            // （CMS の read は owner のままなので、web には持ち主の世界だけが出る）
+            "readers": {
+                "type": "array",
+                "items": { "type": "string", "pattern": "^user:[A-Za-z0-9_-]+$" },
+                "maxItems": 32,
+                "uniqueItems": true
+            }
         },
         "required": ["title"],
         "additionalProperties": false
@@ -446,7 +454,7 @@ pub(crate) fn jobs_schema() -> Value {
                 "properties": {
                     "type": {
                         "type": "string",
-                        "enum": ["generateAudio", "generateScript", "generateEpisode", "previewVoice", "lintWorld"]
+                        "enum": ["generateAudio", "generateScript", "generateEpisode", "previewVoice", "lintWorld", "act"]
                     }
                 },
                 "required": ["type"]

@@ -1,6 +1,6 @@
 //! 台本を LLM に書かせる（`GenerateScript` と、番組の定期実行の LLM モードで共用する）。
 //!
-//! 番組の持ち主の API キー（BYOK）・モデルで、CMS の MCP ツールのうち読み取りだけと worker のツール
+//! 番組の持ち主（`act` ではジョブの持ち主）の API キー（BYOK）・モデルで、CMS の MCP ツールのうち読み取りだけと worker のツール
 //! （`fetch_url` など）を渡してエージェントを回し、structured outputs で台本の JSON を受け取る。
 //! 検証・保存は呼び出し側が行う
 
@@ -48,6 +48,7 @@ impl LlmScriptAgent {
         &self,
         owner: Option<&str>,
         local_tools: Vec<Arc<dyn LocalTool>>,
+        readable: &[&str],
     ) -> anyhow::Result<AgentService> {
         // API キーは番組の持ち主が CMS に保存したもの（BYOK）。このジョブの間だけ持つ
         let api_key = resolve_api_key(self.cms.as_ref(), owner).await?;
@@ -60,7 +61,7 @@ impl LlmScriptAgent {
         // LLM には番組の持ち主として CMS を読ませる（持ち主がいなければ API キーも無く、ここには来ない）
         let owner = owner.context("番組の持ち主がいません")?;
         let mut allowed = Vec::new();
-        for name in super::mcp_client::LLM_READABLE_COLLECTIONS {
+        for name in readable {
             allowed.push(self.cms.collection_id(name).await?);
         }
         let mcp_client = cms_mcp_client(&mcp_cmd, &mcp_args, owner, Some(allowed))
@@ -73,16 +74,18 @@ impl LlmScriptAgent {
     }
 }
 
-#[async_trait]
-impl ScriptAgent for LlmScriptAgent {
-    async fn generate(
+impl LlmScriptAgent {
+    /// エージェントを回す。`output_schema` があれば最終応答はそのスキーマの JSON
+    async fn run_agent(
         &self,
         owner: Option<&str>,
         system: &str,
         prompt: &str,
         local_tools: Vec<Arc<dyn LocalTool>>,
+        output_schema: Option<&serde_json::Value>,
+        readable: &[&str],
     ) -> AgentRun {
-        let agent = match self.prepare(owner, local_tools).await {
+        let agent = match self.prepare(owner, local_tools, readable).await {
             Ok(agent) => agent,
             Err(e) => {
                 return AgentRun {
@@ -91,8 +94,7 @@ impl ScriptAgent for LlmScriptAgent {
                 }
             }
         };
-        let output_schema = script_output_schema();
-        let result = agent.run(system, prompt, Some(&output_schema)).await;
+        let result = agent.run(system, prompt, output_schema).await;
         let usage = Some(agent.usage());
         // エージェントが失敗しても MCP サーバーの子プロセスは止める
         if let Err(e) = agent.close().await {
@@ -102,5 +104,61 @@ impl ScriptAgent for LlmScriptAgent {
             result: result.context("Agent failed"),
             usage,
         }
+    }
+}
+
+#[async_trait]
+impl ScriptAgent for LlmScriptAgent {
+    async fn generate(
+        &self,
+        owner: Option<&str>,
+        system: &str,
+        prompt: &str,
+        local_tools: Vec<Arc<dyn LocalTool>>,
+    ) -> AgentRun {
+        let output_schema = script_output_schema();
+        self.run_agent(
+            owner,
+            system,
+            prompt,
+            local_tools,
+            Some(&output_schema),
+            super::mcp_client::LLM_READABLE_COLLECTIONS,
+        )
+        .await
+    }
+}
+
+/// ユーザーが自分で動くジョブ（`act`）のエージェント。行動は道具の呼び出しそのもので、最終応答は使わない
+#[async_trait]
+pub(crate) trait ActAgent: Send + Sync {
+    /// `owner`（ジョブの持ち主）の API キー・モデルで、CMS の読み取りと `local_tools` を渡して回す
+    async fn act(
+        &self,
+        owner: &str,
+        system: &str,
+        prompt: &str,
+        local_tools: Vec<Arc<dyn LocalTool>>,
+    ) -> AgentRun;
+}
+
+#[async_trait]
+impl ActAgent for LlmScriptAgent {
+    async fn act(
+        &self,
+        owner: &str,
+        system: &str,
+        prompt: &str,
+        local_tools: Vec<Arc<dyn LocalTool>>,
+    ) -> AgentRun {
+        self.run_agent(
+            Some(owner),
+            system,
+            prompt,
+            local_tools,
+            None,
+            super::mcp_client::ACT_READABLE_COLLECTIONS,
+        )
+        .await
     }
 }

@@ -67,7 +67,7 @@ cd web && npm run check
 
 ## ジョブ
 
-- ジョブは CMS の `jobs`（`args`（`type` が `generateAudio` / `generateScript` / `generateEpisode` / `previewVoice` / `lintWorld`）・`queue`（`default` / `interactive`）・`status`（`queued` / `running` / `succeeded` / `failed`）・`error`・`result`・`traceparent`・`trace_id`・`usage`・`worker_id`・`started_at`・`finished_at`・`output_0`〜`output_3`（worker が上げるファイル）。`read: owner` / `write: owner`）。スキーマは `collections.rs`
+- ジョブは CMS の `jobs`（`args`（`type` が `generateAudio` / `generateScript` / `generateEpisode` / `previewVoice` / `lintWorld` / `act`）・`queue`（`default` / `interactive`）・`status`（`queued` / `running` / `succeeded` / `failed`）・`error`・`result`・`traceparent`・`trace_id`・`usage`・`worker_id`・`started_at`・`finished_at`・`output_0`〜`output_3`（worker が上げるファイル）。`read: owner` / `write: owner`）。スキーマは `collections.rs`
 - ランナーは汎用の `agent-kit` の `jobs.rs`（queue ごとに枠を分け、種類（`args.type`）ごとのハンドラーを登録する。ハンドラーの `authorize` を実行の前に必ず呼ぶ。持ち主の無いジョブ・知らない種類は `failed`）。botcast の置き場（CMS）とハンドラーは `usecase/job_queue.rs`。積むときの queue は種類で決まる（`previewVoice`・`lintWorld` は `interactive`、ほかは `default`）
 - 積む: web（本人の JWT）、または CMS の API・MCP で `status: queued` のレコードを作る。API・MCP は本人のユーザーに発行したキー（役割 `service` でない）か JWT で作る（役割 `service` のキーで代理なしに作ると持ち主が `service` になり、実行の前の持ち主の確認で `failed` になる）。定期実行は kafru の cron が発火したら、番組の持ち主のジョブを `X-On-Behalf-Of` で作る（`jobs/execute_task_job.rs`）。worker に MCP サーバーは無い
 - 実行: queue ごとの `JobRunner` が 3 秒ごとに CMS の `status = queued` かつ自分の `queue` のジョブを古い順に 20 件読み、`If-Match` で `running` にして取る（412 なら別の worker が取った）。同時実行数は `default` が `WORKER_CONCURRENCY`（既定 2）、`interactive` が 1
@@ -79,6 +79,16 @@ cd web && npm run check
 - 終わったときにレコードを読み直せなければ結果を書かない（上げたファイルの情報を消さない）。ジョブは `running` のまま残り、次の起動時に `failed` になる
 - 起動時、自分（`WORKER_ID`、既定 `botcast-worker`）が `running` のまま残したジョブは `failed` にする（エピソードの生成は冪等でなく、やり直すと持ち主の API キーを二重に使うので、自動では再試行しない）
 - 実物の CMS への結合テスト: `CMS_URL=... CMS_TENANT=... API_KEY=...（service） CMS_TEST_OWNER=user:xxxx cargo test -p worker -- --ignored jobs_against_cms`（コレクションを seed する。手元では SurrealDB（`memory`）と botcast-cms の api を立て、`api tenant create <id> --admin <uid> --service-key worker` で作ったテナントに当てる）
+
+## 自分で動くユーザー（act）
+
+- 設計は `docs/superpowers/specs/2026-12-12-autonomous-users-design.md`。人間と bot を区別しない。bot は uid を決めて招待した人間のユーザー（CMS は代理できるのが人間のユーザーだけ・API キーは機械用ユーザーだけなので、機械用にしない）
+- ジョブ `act`（queue `default`。`usecase/act.rs`）: `{ prompt?, skills?, persona?: { world_id, person, at? } }`。外部（cron など）が本人のジョブとして積む（今は service のキー + `X-On-Behalf-Of`）。worker に定期実行の設定は持たない
+- LLM はジョブの持ち主の API キー・モデルで、CMS の MCP の読み取り（`podcasts` / `episodes` / `mails` と自分の `jobs`。`mcp_client.rs` の `ACT_READABLE_COLLECTIONS`）と worker の道具だけを使う。書き込みは `send_mail`（お便り）と `request_episode`（自分の番組の `generateEpisode` を積む）だけで、レコードは worker が組み立てて本人として作る。MCP の書き込みは渡さない
+- 回数・トークンの上限は `act` に持たない（入れるなら worker 本体の rate limit・token limit として）
+- skill は引数の `skills`（番組の `skills` と同じ形）だけ。無ければ使わない（組み込みに戻さない）。skill で道具は変わらない
+- `persona` があれば最初にその人物の時刻 `at`（世界の現地時刻。無ければ今）の世界の文脈を作り（作れなければ失敗）、道具 `world_knowledge` で渡す。LLM に人物・時刻・世界を選ばせない
+- `result` は `{ actions: [{ tool, id }] }`（worker が記録した道具の呼び出し）。LLM の最終応答は使わない
 
 ## トレース
 
@@ -102,8 +112,8 @@ cd web && npm run check
 
 ## 世界（worldline）
 
-- 番組の世界（worldline の `chapters/*.pug` の章と `text/*.md` の本文。入れ子は不可）。持ち主と題名は CMS の `worlds`（`{ title, timezone? }`。`read: owner` / `write: owner`）、ファイルは Cloudflare Artifacts の git repo（1 世界 = 1 repo、版は `main` の commit）。番組は `podcasts.world_id` で指す
-- repo の名前は `worlds` のレコード ID から決める（`usecase/worlds.rs` の `repo_name`: `w-<ID の : を . にしたもの>`）。`worlds` に repo の項目を持たせない・ジョブの引数から受け取らない（API トークンは namespace の全 repo を開けるので、権限の境界は「持ち主として `worlds` を読めたか」だけ。持ち主が書ける項目に置くと他人の repo を指せる）。世界を開く道は `WorldAccess::open_as` だけ
+- 番組の世界（worldline の `chapters/*.pug` の章と `text/*.md` の本文。入れ子は不可）。持ち主と題名は CMS の `worlds`（`{ title, timezone?, readers? }`。`read: owner` / `write: owner`）、ファイルは Cloudflare Artifacts の git repo（1 世界 = 1 repo、版は `main` の commit）。番組は `podcasts.world_id` で指す
+- repo の名前は `worlds` のレコード ID から決める（`usecase/worlds.rs` の `repo_name`: `w-<ID の : を . にしたもの>`）。`worlds` に repo の項目を持たせない・ジョブの引数から受け取らない（API トークンは namespace の全 repo を開けるので、権限の境界は「持ち主として `worlds` を読めたか」だけ。持ち主が書ける項目に置くと他人の repo を指せる）。世界を開く道は `WorldAccess::open_as` だけ。開けるのは持ち主と `readers`（ユーザー ID の列）にいる人で、worker は `worlds` をサービスとして読んでここで確かめる（CMS の read は owner のままなので web には持ち主の世界だけが出る）
 - 抽象は `crates/world`（`WorldStore`: 作る・読む・版付きで書く。`Linter`: lint。型と trait だけ）。実装は crate を分ける: `world-git`（git の remote に置く。新しい浅い clone に変更を当てて commit し push、断られたら `Conflict`。トークンは argv・URL に入れず `GIT_CONFIG_*` の環境変数で `http.extraHeader` に渡す。commit の作者は固定の bot）、`world-artifacts`（Artifacts の REST で repo を作り、10 分のトークンを出す）、`world-fs`（ディレクトリ = git の作業ツリー。版は中身の SHA-256）、`worldline-runner`（CLI）
 - 取り込み・書き出し・lint: `cargo run -p worker --bin world -- import <dir> --title <t> --owner user:xxxx` / `export <world_id> <dir> --owner user:xxxx` / `lint <world_id> --owner user:xxxx`（イメージには `world` として入っている）
 - ジョブ `lintWorld`（queue `interactive`。`{ worldId, changes? }`、`changes` は `{ op: "put", path, body }` / `{ op: "delete", path }`）: 世界を一時ディレクトリに書き出して lint し、`changes` を当てた写しとの指摘の差（worldline の skill と同じ鍵）を `result` の `{ revision, base: { exit, counts }, draft?: { exit, counts, added, resolved, addsViolation } }` に書く。保存しない

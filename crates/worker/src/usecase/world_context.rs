@@ -37,6 +37,40 @@ pub(crate) fn local_time(
     Ok(now.with_timezone(&tz).naive_local())
 }
 
+/// 文脈の時刻 `T`
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorldTime {
+    /// この時刻を世界のタイムゾーンで読む（配信の時刻）
+    Now(DateTime<Utc>),
+    /// 世界の現地時刻をそのまま使う（`act` の `persona.at` など）
+    At(NaiveDateTime),
+}
+
+impl From<DateTime<Utc>> for WorldTime {
+    fn from(now: DateTime<Utc>) -> Self {
+        Self::Now(now)
+    }
+}
+
+impl WorldTime {
+    /// 世界のタイムゾーン（IANA 名）での現地時刻
+    pub(crate) fn local(self, timezone: Option<&str>) -> anyhow::Result<NaiveDateTime> {
+        match self {
+            Self::Now(now) => local_time(now, timezone),
+            Self::At(t) => Ok(t),
+        }
+    }
+
+    /// `YYYY-MM-DDTHH:MM`（世界の現地時刻）を読む
+    pub(crate) fn parse_at(s: &str) -> anyhow::Result<Self> {
+        NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M")
+            .map(Self::At)
+            .map_err(|_| {
+                anyhow::anyhow!("時刻 {s:?} は YYYY-MM-DDTHH:MM（世界の現地時刻）で書いてください")
+            })
+    }
+}
+
 /// 文脈をユーザーメッセージに入れる形にする
 pub(crate) fn world_context_prompt(context: &WorldContext) -> String {
     format!(
@@ -57,13 +91,13 @@ recent_events がその人物が居合わせた最近の出来事です。\
 /// 世界の文脈を作る窓口（本番は [`WorldlineContexts`]、テストはフェイク）
 #[async_trait]
 pub(crate) trait WorldContexts: Send + Sync {
-    /// `owner` の世界 `world_id` を開き、配役の人物 `people` の時刻 `now` の文脈を作る
+    /// `owner`（持ち主か readers）として世界 `world_id` を開き、人物 `people` の時刻 `at` の文脈を作る
     async fn context(
         &self,
         owner: &str,
         world_id: &str,
         people: &[String],
-        now: DateTime<Utc>,
+        at: WorldTime,
     ) -> anyhow::Result<WorldContext>;
 }
 
@@ -81,7 +115,7 @@ pub(crate) async fn world_prompt(
         .context("番組の持ち主がいません")?;
     let people: Vec<String> = cast.iter().map(|(alias, _)| alias.clone()).collect();
     let context = worlds
-        .context(owner, world_id, &people, Utc::now())
+        .context(owner, world_id, &people, Utc::now().into())
         .await
         .context("番組の世界から文脈を作れません")?;
     Ok(Some(world_context_prompt(&context)))
@@ -102,7 +136,7 @@ impl WorldContexts for WorldlineContexts {
         owner: &str,
         world_id: &str,
         people: &[String],
-        now: DateTime<Utc>,
+        at: WorldTime,
     ) -> anyhow::Result<WorldContext> {
         let worlds = self
             .worlds
@@ -110,7 +144,7 @@ impl WorldContexts for WorldlineContexts {
             .context("世界の置き場所が設定されていません")?;
         anyhow::ensure!(!people.is_empty(), "世界のある番組には配役が要ります");
         let world = worlds.open_as(owner, world_id).await?;
-        let t = local_time(now, world.timezone.as_deref())?;
+        let t = at.local(world.timezone.as_deref())?;
         let snapshot = worlds.load(&world).await?;
         let dir = tempfile::tempdir()?;
         world_fs::write_snapshot(dir.path(), &snapshot.files).await?;
@@ -145,7 +179,7 @@ pub(crate) mod test_support {
             owner: &str,
             world_id: &str,
             people: &[String],
-            now: DateTime<Utc>,
+            at: WorldTime,
         ) -> anyhow::Result<WorldContext> {
             self.calls
                 .lock()
@@ -155,7 +189,7 @@ pub(crate) mod test_support {
                 anyhow::bail!("{e}");
             }
             Ok(WorldContext {
-                now: local_time(now, None)?.format("%Y-%m-%dT%H:%M").to_string(),
+                now: at.local(None)?.format("%Y-%m-%dT%H:%M").to_string(),
                 characters: vec![],
                 recent_events: vec![],
             })
@@ -225,7 +259,7 @@ mod tests {
         }
     }
 
-    async fn contexts(exit: LintExit) -> (WorldlineContexts, String) {
+    async fn contexts(exit: LintExit) -> (WorldlineContexts, String, Arc<FakeRecords>) {
         let store = Arc::new(world::memory::MemoryWorldStore::default());
         let records = Arc::new(FakeRecords::default());
         let access = Arc::new(WorldAccess {
@@ -241,6 +275,7 @@ mod tests {
                 snapshotter: outputs,
             },
             world,
+            records,
         )
     }
 
@@ -250,10 +285,13 @@ mod tests {
 
     #[tokio::test]
     async fn builds_context_at_local_time_of_the_world() {
-        let (c, world) = contexts(LintExit::Clean).await;
+        let (c, world, _) = contexts(LintExit::Clean).await;
         // 2026-12-12 12:00 UTC = 21:00 JST
-        let now = "2026-12-12T12:00:00Z".parse().unwrap();
-        let ctx = c.context("user:a", &world, &cast(), now).await.unwrap();
+        let now: DateTime<Utc> = "2026-12-12T12:00:00Z".parse().unwrap();
+        let ctx = c
+            .context("user:a", &world, &cast(), now.into())
+            .await
+            .unwrap();
         assert_eq!(ctx.now, "2026-12-12T21:00");
         assert_eq!(ctx.characters.len(), 2);
         let prompt = world_context_prompt(&ctx);
@@ -262,18 +300,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn builds_context_at_a_given_world_time_for_readers() {
+        let (c, world, records) = contexts(LintExit::Clean).await;
+        let at = WorldTime::parse_at("2026-12-12T08:30").unwrap();
+        let ctx = c.context("user:a", &world, &cast(), at).await.unwrap();
+        assert_eq!(ctx.now, "2026-12-12T08:30");
+        assert!(WorldTime::parse_at("2026-12-12").is_err());
+        // readers に入れた人も開ける
+        assert!(c.context("user:r", &world, &cast(), at).await.is_err());
+        records.add_reader(&world, "user:r");
+        assert!(c.context("user:r", &world, &cast(), at).await.is_ok());
+    }
+
+    #[tokio::test]
     async fn refuses_violations_other_owners_missing_store_and_empty_cast() {
-        let now = "2026-12-12T12:00:00Z".parse().unwrap();
-        let (c, world) = contexts(LintExit::Violations).await;
-        let e = c.context("user:a", &world, &cast(), now).await.unwrap_err();
+        let now: DateTime<Utc> = "2026-12-12T12:00:00Z".parse().unwrap();
+        let (c, world, _) = contexts(LintExit::Violations).await;
+        let e = c
+            .context("user:a", &world, &cast(), now.into())
+            .await
+            .unwrap_err();
         assert!(format!("{e:#}").contains("違反"), "{e:#}");
 
-        let (c, world) = contexts(LintExit::Clean).await;
-        assert!(c.context("user:b", &world, &cast(), now).await.is_err());
-        assert!(c.context("user:a", &world, &[], now).await.is_err());
+        let (c, world, _) = contexts(LintExit::Clean).await;
+        assert!(c
+            .context("user:b", &world, &cast(), now.into())
+            .await
+            .is_err());
+        assert!(c.context("user:a", &world, &[], now.into()).await.is_err());
         // 配役の別名が人物でない
         let e = c
-            .context("user:a", &world, &["ホスト".into()], now)
+            .context("user:a", &world, &["ホスト".into()], now.into())
             .await
             .unwrap_err();
         assert!(format!("{e:#}").contains("人物ではありません"), "{e:#}");
@@ -284,7 +341,7 @@ mod tests {
             snapshotter: c.snapshotter.clone(),
         };
         assert!(no_store
-            .context("user:a", &world, &cast(), now)
+            .context("user:a", &world, &cast(), now.into())
             .await
             .is_err());
     }
@@ -314,8 +371,11 @@ mod tests {
             linter: cli.clone(),
             snapshotter: cli,
         };
-        let now = "2026-12-12T12:00:00Z".parse().unwrap();
-        let ctx = contexts.context("user:a", &id, &cast(), now).await.unwrap();
+        let now: DateTime<Utc> = "2026-12-12T12:00:00Z".parse().unwrap();
+        let ctx = contexts
+            .context("user:a", &id, &cast(), now.into())
+            .await
+            .unwrap();
         assert_eq!(ctx.now, "2026-12-12T21:00");
         assert_eq!(
             ctx.characters[0].knows,

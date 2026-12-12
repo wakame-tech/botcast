@@ -21,6 +21,7 @@ pub fn start_job_runner(provider: Arc<Provider>) {
     let tasks = Arc::new(job_queue::task_runner(
         provider.cms.clone(),
         Arc::new(provider.task_service()),
+        provider.act_handler(),
         worker_id.clone(),
         job_queue::concurrency_from_env(),
     ));
