@@ -27,6 +27,7 @@ export type SkillRow =
 			/** 使う skill の名前 (カンマ区切り。空なら全部) */
 			include: string;
 			always: boolean;
+			private: boolean;
 	  }
 	| { key: number; source: "cms"; skillId: string; always: boolean };
 
@@ -41,6 +42,7 @@ const githubRow = (): SkillRow => ({
 	path: "",
 	include: "",
 	always: false,
+	private: false,
 });
 
 const cmsRow = (): SkillRow => ({
@@ -70,6 +72,7 @@ export const skillRows = (skills?: PodcastSkills): SkillRow[] =>
 						path: s.path ?? "",
 						include: (s.include ?? []).join(", "),
 						always: s.always ?? false,
+						private: s.private ?? false,
 					},
 	);
 
@@ -125,6 +128,7 @@ export const skillsFromRows = (
 		if (path) source.path = path;
 		if (include.length > 0) source.include = include;
 		if (row.always) source.always = true;
+		if (row.private) source.private = true;
 		value.push(source);
 	}
 	if (value.length === 1 && value[0]?.source === "builtin") return {};
@@ -179,7 +183,9 @@ export function SkillsField({ rows, onChange, error }: SkillsFieldProps) {
 								? `組み込み (${BUILTIN_SKILL_NAMES.join(", ")})`
 								: row.source === "cms"
 									? "自分の skill"
-									: "公開 GitHub repo"}
+									: row.private
+										? "非公開 GitHub repo"
+										: "公開 GitHub repo"}
 						</span>
 						<Button
 							type="button"
@@ -290,6 +296,19 @@ export function SkillsField({ rows, onChange, error }: SkillsFieldProps) {
 								/>
 								常に読む (本文を最初から LLM に渡す。番組の方針などに。合計 32KB
 								まで)
+							</label>
+							<label className="flex items-center gap-2 text-xs">
+								<input
+									type="checkbox"
+									className="h-4 w-4 accent-[#14b8a6]"
+									checked={row.private}
+									onChange={(e) =>
+										update(row.key, { private: e.target.checked })
+									}
+								/>
+								非公開 repo (マイページの「設定」の GitHub
+								のトークンで読む。repo の名前と path
+								は番組の設定として他のユーザーにも見えます)
 							</label>
 						</div>
 					)}

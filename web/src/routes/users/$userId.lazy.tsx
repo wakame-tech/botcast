@@ -4,7 +4,10 @@ import { PodcastRows } from "@/components/podcast/PodcastRows";
 import { Button } from "@/components/ui/button";
 import { Page } from "@/components/ui/page";
 import { EmptyState, ErrorState, SkeletonRows } from "@/components/ui/states";
-import { LlmApiKeyForm } from "@/components/user/LlmApiKeyForm";
+import {
+	GitHubTokenForm,
+	LlmApiKeyForm,
+} from "@/components/user/LlmApiKeyForm";
 import { UserAvatar } from "@/components/user/UserIcon";
 import { UserSettingsForm } from "@/components/user/UserSettingsForm";
 import { CmsPlayButton } from "@/components/voice/VoiceAudio";
@@ -130,6 +133,9 @@ function MyPage({ userId }: { userId: string }) {
 						<UserSettingsForm />
 						<div className="border-t border-border pt-8">
 							<LlmApiKeyForm />
+						</div>
+						<div className="border-t border-border pt-8">
+							<GitHubTokenForm />
 						</div>
 					</div>
 				)}
