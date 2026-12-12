@@ -17,12 +17,29 @@ fn mcp_otlp_endpoint(explicit: Option<String>, worker_endpoint: Option<String>) 
     }
 }
 
-/// botcast-cms の MCP サーバーにつなぐ。CMS のツールは全て `tenantId` を要求するが、
-/// テナント（`CMS_TENANT`、既定 `botcast`）は worker が固定し、LLM には選ばせない（他テナントへの越境を防ぐ）。
+/// CMS のツールに worker が固定で入れる引数。LLM に見せるスキーマから外し、呼ぶたびに上書きする
+/// - `tenantId`: テナント（他テナントへの越境を防ぐ）
+/// - `X-On-Behalf-Of`: ジョブの番組の持ち主。service のキーで、持ち主として読む
+///   （持ち主しか読めないデータを読め、他人のデータは読めない。LLM に代理のユーザーを選ばせない）
+fn cms_fixed_args(tenant: String, owner: &str) -> Map<String, Value> {
+    Map::from_iter([
+        ("tenantId".to_string(), Value::String(tenant)),
+        (
+            "X-On-Behalf-Of".to_string(),
+            Value::String(owner.to_string()),
+        ),
+    ])
+}
+
+/// botcast-cms の MCP サーバーにつなぐ。テナントと代理のユーザー（`owner`）は worker が固定する（[`cms_fixed_args`]）。
 /// MCP サーバーのトレースは worker と同じ collector に送らせ、`execute_tool` の span の子にする
-pub async fn cms_mcp_client(mcp_cmd: &str, mcp_args: &[&str]) -> anyhow::Result<McpClient> {
+pub async fn cms_mcp_client(
+    mcp_cmd: &str,
+    mcp_args: &[&str],
+    owner: &str,
+) -> anyhow::Result<McpClient> {
     let tenant = std::env::var("CMS_TENANT").unwrap_or_else(|_| "botcast".to_string());
-    let fixed_args = Map::from_iter([("tenantId".to_string(), Value::String(tenant))]);
+    let fixed_args = cms_fixed_args(tenant, owner);
     let mut command = Command::new(mcp_cmd);
     command.args(mcp_args);
     if let Some(endpoint) = mcp_otlp_endpoint(
@@ -37,6 +54,13 @@ pub async fn cms_mcp_client(mcp_cmd: &str, mcp_args: &[&str]) -> anyhow::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tenant_and_owner_are_fixed_by_the_worker() {
+        let args = cms_fixed_args("botcast".to_string(), "user:a");
+        assert_eq!(args["tenantId"], "botcast");
+        assert_eq!(args["X-On-Behalf-Of"], "user:a");
+    }
 
     #[test]
     fn mcp_otlp_endpoint_defaults_to_worker_collector() {
@@ -54,6 +78,10 @@ mod tests {
         assert_eq!(mcp_otlp_endpoint(None, Some(String::new())), None);
     }
 
+    fn test_owner() -> String {
+        std::env::var("CMS_TEST_OWNER").expect("CMS_TEST_OWNER is not set")
+    }
+
     fn mcp_server_path() -> String {
         std::env::var("MCP_SERVER_ARGS").expect("MCP_SERVER_ARGS is not set")
     }
@@ -61,7 +89,7 @@ mod tests {
     async fn make_client() -> McpClient {
         let path = mcp_server_path();
         let args: Vec<&str> = path.split_whitespace().collect();
-        cms_mcp_client("node", &args)
+        cms_mcp_client("node", &args, &test_owner())
             .await
             .expect("failed to create client")
     }
@@ -97,11 +125,17 @@ mod tests {
     async fn mcp_client_lists_tools() {
         let path = mcp_server_path();
         let args: Vec<&str> = path.split_whitespace().collect();
-        let client = cms_mcp_client("node", &args)
+        let client = cms_mcp_client("node", &args, &test_owner())
             .await
             .expect("failed to create client");
         let tools = client.tools();
         assert!(!tools.is_empty(), "expected at least one tool");
+        // テナントと代理のユーザーは worker が固定するので、LLM に見せるスキーマに出さない
+        for tool in tools {
+            let schema = serde_json::to_string(&tool.input_schema).unwrap();
+            assert!(!schema.contains("X-On-Behalf-Of"), "{}", tool.name);
+            assert!(!schema.contains("tenantId"), "{}", tool.name);
+        }
         let tool_names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
         assert!(
             tool_names.contains(&"RecordApi_list"),
@@ -183,15 +217,16 @@ mod tests {
     async fn mcp_client_calls_record_list() {
         let path = mcp_server_path();
         let args: Vec<&str> = path.split_whitespace().collect();
-        let client = cms_mcp_client("node", &args)
+        let client = cms_mcp_client("node", &args, &test_owner())
             .await
             .expect("failed to create client");
         let tool_names: Vec<&str> = client.tools().iter().map(|t| t.name.as_ref()).collect();
         eprintln!("available tools: {:?}", tool_names);
+        let collection = resolve_collection_id(&client, "episodes").await;
         let result = client
             .call_tool(
                 "RecordApi_list",
-                serde_json::json!({ "collectionId": "episodes" }),
+                serde_json::json!({ "collectionId": collection }),
             )
             .await
             .expect("failed to call tool");
@@ -202,6 +237,38 @@ mod tests {
             "expected API response in: {}",
             result
         );
+        client.close().await.unwrap();
+    }
+
+    /// LLM が MCP で読むのは番組の持ち主として。持ち主の声は読め、ほかの人（service が作ったもの）の声は読めない
+    #[tokio::test]
+    #[ignore = "requires botcast-cms MCP server and a CMS (CMS_URL, API_KEY, CMS_TEST_OWNER)"]
+    async fn mcp_reads_as_the_owner() {
+        let cms = crate::usecase::cms_client::CmsClient::from_env();
+        crate::usecase::collections::seed(&cms).await.unwrap();
+        let owner = test_owner();
+        let voice = |slug: &str| serde_json::json!({ "slug": slug, "name": slug, "engine": "irodori", "voice_id": "none" });
+        let slug = |who: &str| format!("{who}-{}", uuid::Uuid::new_v4().simple());
+        let mine = cms
+            .create_record_as("voices", voice(&slug("mine")), Some(&owner))
+            .await
+            .unwrap();
+        let others = cms
+            .create_record_as("voices", voice(&slug("others")), None)
+            .await
+            .unwrap();
+
+        let client = make_client().await;
+        let collection = resolve_collection_id(&client, "voices").await;
+        let result = client
+            .call_tool(
+                "RecordApi_list",
+                serde_json::json!({ "collectionId": collection, "limit": 100 }),
+            )
+            .await
+            .unwrap();
+        assert!(result.contains(&mine), "{result}");
+        assert!(!result.contains(&others), "{result}");
         client.close().await.unwrap();
     }
 }

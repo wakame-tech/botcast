@@ -57,7 +57,9 @@ impl LlmScriptAgent {
         let mcp_args_str =
             std::env::var("MCP_SERVER_ARGS").context("MCP_SERVER_ARGS is not set")?;
         let mcp_args: Vec<&str> = mcp_args_str.split_whitespace().collect();
-        let mcp_client = cms_mcp_client(&mcp_cmd, &mcp_args)
+        // LLM には番組の持ち主として CMS を読ませる（持ち主がいなければ API キーも無く、ここには来ない）
+        let owner = owner.context("番組の持ち主がいません")?;
+        let mcp_client = cms_mcp_client(&mcp_cmd, &mcp_args, owner)
             .await
             .context("Failed to create MCP client")?;
         Ok(
