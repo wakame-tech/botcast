@@ -59,7 +59,11 @@ impl LlmScriptAgent {
         let mcp_args: Vec<&str> = mcp_args_str.split_whitespace().collect();
         // LLM には番組の持ち主として CMS を読ませる（持ち主がいなければ API キーも無く、ここには来ない）
         let owner = owner.context("番組の持ち主がいません")?;
-        let mcp_client = cms_mcp_client(&mcp_cmd, &mcp_args, owner)
+        let mut allowed = Vec::new();
+        for name in super::mcp_client::LLM_READABLE_COLLECTIONS {
+            allowed.push(self.cms.collection_id(name).await?);
+        }
+        let mcp_client = cms_mcp_client(&mcp_cmd, &mcp_args, owner, Some(allowed))
             .await
             .context("Failed to create MCP client")?;
         Ok(

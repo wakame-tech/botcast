@@ -19,6 +19,7 @@ services:
       dockerfile: deploy/selfhost/Dockerfile.worker
       args:
         CMS_MCP_IMAGE: ${CMS_MCP_IMAGE:-ghcr.io/wakame-tech/botcast-cms-mcp:latest}
+        WORLDLINE_IMAGE: ${WORLDLINE_IMAGE:-ghcr.io/wakame-tech/worldline:v0.8.0}
     restart: unless-stopped
     env_file:
       - path: ./worker.env

@@ -1,0 +1,17 @@
+[package]
+name = "world-fs"
+version = "0.1.0"
+edition = "2021"
+description = "世界をディレクトリ（git の作業ツリー）に置く WorldStore。commit / push はしない"
+
+[dependencies]
+world = { path = "../world" }
+anyhow = "1.0.86"
+async-trait = "0.1.83"
+hex = "0.4.3"
+sha2 = "0.10.8"
+tokio = { version = "1.39.3", features = ["fs", "sync"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1.39.3", features = ["fs", "macros", "rt-multi-thread", "sync"] }

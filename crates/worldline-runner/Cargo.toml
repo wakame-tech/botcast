@@ -1,0 +1,18 @@
+[package]
+name = "worldline-runner"
+version = "0.1.0"
+edition = "2021"
+description = "worldline の CLI を実行する Linter"
+
+[dependencies]
+world = { path = "../world" }
+anyhow = "1.0.86"
+async-trait = "0.1.83"
+serde_json = "1.0"
+tokio = { version = "1.39.3", features = ["process"] }
+tracing = "0.1.37"
+
+[dev-dependencies]
+world-fs = { path = "../world-fs" }
+tempfile = "3"
+tokio = { version = "1.39.3", features = ["macros", "process", "rt-multi-thread"] }

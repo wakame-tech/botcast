@@ -1,0 +1,20 @@
+[package]
+name = "world"
+version = "0.1.0"
+edition = "2021"
+description = "worldline の世界をファイルの集まりとして読み書きする抽象（型と trait だけ。I/O の実装は world-fs / world-git）"
+
+[features]
+# 他の crate のテストで使うメモリの WorldStore
+testing = []
+
+[dependencies]
+anyhow = "1.0.86"
+async-trait = "0.1.83"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "1.0.64"
+tokio = { version = "1.39.3", features = ["sync"] }
+
+[dev-dependencies]
+tokio = { version = "1.39.3", features = ["macros", "rt-multi-thread", "sync"] }

@@ -1,7 +1,12 @@
 # botcast-cms の MCP サーバー (worker が子プロセスとして起動する)。
 # botcast-cms のリリース時に GHCR に push されるイメージから /mcp をコピーする
+# worldline の CLI（世界の lint）は、worldline のリリースのタグで GHCR に push されるイメージから取る
+# （private のパッケージ。Manage Actions access でこのリポジトリに読み取りを許している）
+# FROM で使う ARG は最初の FROM より前に置く
 ARG CMS_MCP_IMAGE=ghcr.io/wakame-tech/botcast-cms-mcp:latest
+ARG WORLDLINE_IMAGE=ghcr.io/wakame-tech/worldline:v0.8.0
 FROM ${CMS_MCP_IMAGE} AS mcp
+FROM ${WORLDLINE_IMAGE} AS worldline
 
 # 依存のビルドを cargo-chef で別レイヤーに分ける。
 # CI の gha キャッシュには RUN --mount=type=cache の中身が残らないため、
@@ -21,13 +26,18 @@ COPY --from=planner /app/recipe.json recipe.json
 RUN cargo chef cook --release --recipe-path recipe.json -p worker
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
-RUN cargo build --release -p worker && cp target/release/worker /app/worker-bin
+RUN cargo build --release -p worker --bin worker --bin world \
+ && cp target/release/worker /app/worker-bin && cp target/release/world /app/world-bin
 
 FROM alpine:3.22
 WORKDIR /app
-RUN apk add --no-cache ffmpeg nodejs ca-certificates
+# git は世界の repo（Cloudflare Artifacts）の clone / push に使う
+RUN apk add --no-cache ffmpeg nodejs ca-certificates git
 COPY --from=builder /app/worker-bin ./worker
+COPY --from=builder /app/world-bin /usr/local/bin/world
+COPY --from=worldline /usr/local/bin/worldline /usr/local/bin/worldline
 COPY --from=mcp /mcp ./mcp
 ENV MCP_SERVER_CMD=node \
-    MCP_SERVER_ARGS=/app/mcp/build/index.js
+    MCP_SERVER_ARGS=/app/mcp/build/index.js \
+    WORLDLINE_BIN=/usr/local/bin/worldline
 CMD ["/app/worker"]

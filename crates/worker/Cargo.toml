@@ -8,6 +8,12 @@ readable_text = { path = "../readable_text" }
 cms-client = { path = "../cms-client" }
 audio_generator = { path = "../audio_generator" }
 agent-kit = { path = "../agent-kit" }
+world = { path = "../world" }
+world-fs = { path = "../world-fs" }
+world-git = { path = "../world-git" }
+world-artifacts = { path = "../world-artifacts" }
+worldline-runner = { path = "../worldline-runner" }
+tempfile = "3"
 anyhow = "1.0.86"
 reqwest = { version = "0.12.7", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -44,3 +50,4 @@ url = "2"
 # テストでフェイクの HTTP サーバーを立てる
 axum = "0.7.5"
 agent-kit = { path = "../agent-kit", features = ["testing"] }
+world = { path = "../world", features = ["testing"] }

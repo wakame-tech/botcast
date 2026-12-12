@@ -6385,6 +6385,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.8",
+ "tempfile",
  "thiserror 1.0.64",
  "tokio",
  "tracing",
@@ -6392,6 +6393,80 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "world",
+ "world-artifacts",
+ "world-fs",
+ "world-git",
+ "worldline-runner",
+]
+
+[[package]]
+name = "world"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.64",
+ "tokio",
+]
+
+[[package]]
+name = "world-artifacts"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "world",
+ "world-git",
+]
+
+[[package]]
+name = "world-fs"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "hex",
+ "sha2 0.10.8",
+ "tempfile",
+ "tokio",
+ "world",
+]
+
+[[package]]
+name = "world-git"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "world",
+ "world-fs",
+]
+
+[[package]]
+name = "worldline-runner"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "world",
+ "world-fs",
 ]
 
 [[package]]
