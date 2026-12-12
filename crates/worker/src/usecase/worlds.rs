@@ -232,4 +232,29 @@ mod tests {
         assert!(access.open_as("user:b", &id).await.is_err());
         assert!(access.open_as("user:a", "missing").await.is_err());
     }
+
+    /// fixture を手元の bare repo の世界に写し、本物の worldline で lint する（CMS は使わない）
+    /// `cargo test -p worker -- --ignored git_world_lints_with_worldline`
+    #[tokio::test]
+    #[ignore = "needs the worldline CLI and git"]
+    async fn git_world_lints_with_worldline() {
+        let tmp = tempfile::tempdir().unwrap();
+        let access = WorldAccess {
+            records: Arc::new(FakeRecords::default()),
+            store: Arc::new(GitWorldStore::new(LocalRemotes::new(tmp.path()))),
+        };
+        let id = access.create("user:a", "tiny").await.unwrap();
+        let world = access.open_as("user:a", &id).await.unwrap();
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../world/tests/fixtures");
+        let fs = world_fs::FsWorldStore::new(&fixtures);
+        copy_world(&fs, "tiny", access.store.as_ref(), &world.repo)
+            .await
+            .unwrap();
+        let snapshot = access.load(&world).await.unwrap();
+        assert_eq!(snapshot.files.len(), 3);
+        let report = lint_files(&worldline_runner::WorldlineCli::from_env(), &snapshot.files)
+            .await
+            .unwrap();
+        assert_eq!(report.exit, world::LintExit::Clean);
+    }
 }
