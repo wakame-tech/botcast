@@ -253,6 +253,86 @@ impl CmsClient {
             .collect()
     }
 
+    /// サービスとして、`filters`（`<field>:<op>:<value>`。AND）に合うレコードを `sort` の昇順に `limit` 件取得する
+    pub(crate) async fn list_records_where(
+        &self,
+        collection: &str,
+        filters: Vec<String>,
+        sort: &str,
+        limit: u32,
+    ) -> anyhow::Result<Vec<serde_json::Value>> {
+        let mut params = list_params(
+            self.tenant.clone(),
+            self.collection_id(collection).await?,
+            &ListQuery {
+                sort: Some(sort.to_string()),
+                limit: Some(limit),
+                ..Default::default()
+            },
+        );
+        params.filter = Some(filters);
+        let records = traced_cms_call(
+            "GET",
+            "/t/{tenantId}/records/{collectionId}",
+            record_api::record_api_list(&self.config, params),
+        )
+        .await?;
+        records
+            .into_iter()
+            .map(|r| Ok(serde_json::to_value(r)?))
+            .collect()
+    }
+
+    /// レコードを削除する（ファイルは消えないので、先に [`Self::delete_file`] で消す）。無ければ何もしない
+    pub(crate) async fn delete_record(
+        &self,
+        collection: &str,
+        record_id: &str,
+    ) -> anyhow::Result<()> {
+        let result = traced_cms_call_raw(
+            "DELETE",
+            "/t/{tenantId}/records/{collectionId}/{recordId}",
+            record_api::record_api_delete(
+                &self.config,
+                record_api::RecordApiDeleteParams {
+                    tenant_id: self.tenant.clone(),
+                    collection_id: self.collection_id(collection).await?,
+                    record_id: record_id.to_string(),
+                    x_on_behalf_of: None,
+                    if_match: None,
+                },
+            ),
+        )
+        .await;
+        ok_if_missing(result)
+    }
+
+    /// レコードのフィールドに保存したファイルを削除する。レコードが無ければ何もしない
+    /// （CMS はファイルが無くてもフィールドを消して成功する）
+    pub(crate) async fn delete_file(
+        &self,
+        collection: &str,
+        record_id: &str,
+        field: &str,
+    ) -> anyhow::Result<()> {
+        let result = traced_cms_call_raw(
+            "DELETE",
+            "/t/{tenantId}/records/{collectionId}/{recordId}/images/{fieldName}",
+            record_api::record_api_delete_image(
+                &self.config,
+                record_api::RecordApiDeleteImageParams {
+                    tenant_id: self.tenant.clone(),
+                    collection_id: self.collection_id(collection).await?,
+                    record_id: record_id.to_string(),
+                    field_name: field.to_string(),
+                    x_on_behalf_of: None,
+                },
+            ),
+        )
+        .await;
+        ok_if_missing(result)
+    }
+
     /// `owner` の秘密情報 `name` の値を `X-On-Behalf-Of` で取り出す。設定が無ければ（404）`None`。
     /// 値はエラー・span に入れない（失敗は状態コードだけ）
     pub(crate) async fn secret_value_as(
@@ -569,6 +649,15 @@ pub(crate) async fn traced_cms_call_raw<T, E>(
         }
     }
     result
+}
+
+/// 消す操作で、もう無い（404）なら成功とする（途中で失敗した掃除をやり直せるように）
+fn ok_if_missing<E: Debug>(result: Result<(), CmsError<E>>) -> anyhow::Result<()> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(CmsError::ResponseError(res)) if res.status == reqwest::StatusCode::NOT_FOUND => Ok(()),
+        Err(e) => Err(cms_error(e)),
+    }
 }
 
 /// 生成クライアントのエラーを、CMS の状態コードと本文が分かる anyhow のエラーにする

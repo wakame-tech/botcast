@@ -1,6 +1,6 @@
 use crate::{
     jobs::execute_task_job,
-    usecase::{job_queue::JobRunner, provider::Provider},
+    usecase::{job_queue, provider::Provider, voices::RefAudioCache},
 };
 use audio_generator::workdir::WorkDir;
 use kafru::{database::Db, manager::Manager, task::TaskRegistry};
@@ -15,12 +15,29 @@ pub(crate) fn use_work_dir(task_id: &Uuid) -> anyhow::Result<WorkDir> {
 }
 
 /// CMS の `jobs` を取って実行するループを起動する
+/// （`default`: 番組・エピソード、`interactive`: 声の試聴。枠を分けて試聴を待たせない）
 pub fn start_job_runner(provider: Arc<Provider>) {
-    let runner = Arc::new(JobRunner::from_env(
+    let worker_id = job_queue::worker_id_from_env();
+    let tasks = Arc::new(job_queue::task_runner(
         provider.cms.clone(),
         Arc::new(provider.task_service()),
+        worker_id.clone(),
+        job_queue::concurrency_from_env(),
     ));
-    tokio::spawn(runner.run());
+    let previews = Arc::new(job_queue::interactive_runner(
+        job_queue::PreviewVoiceHandler {
+            store: provider.cms.clone(),
+            tts: provider.tts.clone(),
+            engines: provider.engines.clone(),
+            namespace: provider.tenant.clone(),
+            ref_audios: Arc::new(RefAudioCache::default()),
+            files: provider.cms.clone(),
+        },
+        provider.cms.clone(),
+        worker_id,
+    ));
+    tokio::spawn(tasks.run());
+    tokio::spawn(previews.run());
 }
 
 /// kafru のスケジューラー（番組の定期実行の cron）と、発火を受けて CMS にジョブを積むハンドラーを起動する

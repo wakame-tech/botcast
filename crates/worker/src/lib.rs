@@ -14,7 +14,7 @@
 //!
 //! - サインイン (web が Firebase の Google ログインで得た ID トークンを botcast-cms の `/auth/firebase` で JWT に交換)
 //! - ポッドキャスト (`Podcast`) / エピソード (`Episode`) の管理 (botcast-cms)
-//! - ジョブは CMS の `jobs` のレコード（web の `POST /jobs`、CMS の API・MCP で作る）。worker が取って実行する (`usecase::job_queue`)
+//! - ジョブは CMS の `jobs` のレコード（web の `POST /jobs`、CMS の API・MCP で作る）。worker が queue（`default` / `interactive`）ごとに取って実行する（ランナーは `agent_kit::jobs`、botcast の置き場とハンドラーは `usecase::job_queue`。声の試聴 `previewVoice` もジョブにできる）
 //! - LLM エージェント (Claude) が MCP 経由で台本を生成し CMS に保存
 //! - 台本から VoiceVox TTS で音声を合成し botcast-cms に保存
 //! - 番組のスクリプト、または LLM で新しいエピソードを定期生成 (`GenerateEpisode`・`ScheduleSync`)

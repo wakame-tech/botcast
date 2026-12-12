@@ -11,10 +11,12 @@
 //! | [`mcp_client`] | MCP サーバー（子プロセス）のクライアント |
 //! | [`safe_fetch`] / [`fetch_url_tool`] | 許可したホストだけを取得する Web の取得（SSRF 対策）と client tool `fetch_url` |
 //! | [`api_key`] | LLM の API キー（ログに出さない型） |
+//! | [`jobs`] | レコード（CMS など）で受け付けたジョブを取って実行するランナー（種類ごとのハンドラー・queue・認可） |
 
 pub mod agent;
 pub mod api_key;
 pub mod fetch_url_tool;
+pub mod jobs;
 pub mod mcp_client;
 pub mod safe_fetch;
 pub mod schedule;

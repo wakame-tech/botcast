@@ -318,10 +318,14 @@ fn jobs_access() -> Value {
 /// ジョブのコレクション名
 pub(crate) const JOBS: &str = "jobs";
 
-/// ジョブ。`args` は worker の `Args`（`type` で種類を表す）。`status` 以下は worker が書く
+/// ジョブのレコードに worker が上げる出力のファイルの数（`output_0` 〜）
+pub(crate) const JOB_OUTPUTS: usize = 4;
+
+/// ジョブ（`agent_kit::jobs`）。`args` はジョブの引数（`type` で種類を表す）、`queue` はどの枠で実行するか。
+/// `status` 以下は worker が書く。`output_*` は worker が上げる出力のファイル
 pub(crate) fn jobs_schema() -> Value {
     let text = json!({ "type": "string" });
-    json!({
+    let mut schema = json!({
         "type": "object",
         "properties": {
             "args": {
@@ -329,11 +333,16 @@ pub(crate) fn jobs_schema() -> Value {
                 "properties": {
                     "type": {
                         "type": "string",
-                        "enum": ["generateAudio", "generateScript", "generateEpisode"]
+                        "enum": ["generateAudio", "generateScript", "generateEpisode", "previewVoice"]
                     }
                 },
                 "required": ["type"]
             },
+            "queue": {
+                "type": "string",
+                "enum": [agent_kit::jobs::DEFAULT_QUEUE, super::job_queue::INTERACTIVE_QUEUE]
+            },
+            "result": { "type": "object" },
             "status": {
                 "type": "string",
                 "enum": ["queued", "running", "succeeded", "failed"]
@@ -346,9 +355,13 @@ pub(crate) fn jobs_schema() -> Value {
             "started_at": text,
             "finished_at": text
         },
-        "required": ["args", "status"],
+        "required": ["args", "status", "queue"],
         "additionalProperties": false
-    })
+    });
+    for i in 0..JOB_OUTPUTS {
+        schema["properties"][format!("{}{i}", agent_kit::jobs::OUTPUT_PREFIX)] = file_schema();
+    }
+    schema
 }
 
 /// 参照先から順に作成・更新し、得た ID を参照元の `x-ref` に埋め込む

@@ -4,8 +4,7 @@ use crate::{
     error::Error,
     trace_context,
     usecase::{
-        job_queue::{JobData, JobInbox, JobInfo},
-        task_service::Args,
+        job_queue::{new_job, JobInbox, JobInfo},
         voice_preview::{PreviewError, PreviewRequest, VoicePreviewer},
     },
 };
@@ -27,10 +26,10 @@ async fn list_jobs(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Re
     handle_list_jobs(&state.verifier, state.provider.cms.as_ref(), &headers).await
 }
 
-/// web から `Args` を受け取り、呼び出し元のジョブを CMS の `jobs` に作る（`POST /jobs`）。
+/// web から引数（`Args`・`previewVoice`）を受け取り、呼び出し元のジョブを CMS の `jobs` に作る（`POST /jobs`）。
 ///
 /// botcast-cms の JWT（`Authorization: Bearer`）で CMS の `GET /users/me` を引いて呼び出し元を調べ、
-/// その人の持ち物としてジョブを作る。実行は [`crate::usecase::job_queue::JobRunner`] が CMS から取って行い、
+/// その人の持ち物としてジョブを作る。実行は [`agent_kit::jobs::JobRunner`] が CMS から取って行い、
 /// 対象の持ち主がジョブの持ち主と同じかはそこで確かめる
 #[instrument(skip(state, headers, body))]
 async fn create_job(
@@ -70,16 +69,16 @@ pub(crate) async fn handle_create_job(
         Ok(caller) => caller,
         Err(res) => return res,
     };
-    let args: Args = match serde_json::from_slice(body) {
+    let args: serde_json::Value = match serde_json::from_slice(body) {
         Ok(args) => args,
         Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     };
-    tracing::Span::current().record("job.kind", args.kind());
     let traceparent = trace_context::traceparent(&tracing::Span::current());
-    let data = match JobData::queued(&args, traceparent) {
+    let data = match new_job(&args, traceparent) {
         Ok(data) => data,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
+        Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
     };
+    tracing::Span::current().record("job.kind", data.kind());
     match inbox.enqueue(&caller, &data).await {
         Ok(id) => Json(json!({ "status": "enqueued", "id": id })).into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, format!("{e:#}")).into_response(),
@@ -293,6 +292,8 @@ mod tests {
         assert!(body["error"].as_str().unwrap().contains("not configured"));
     }
 
+    use crate::usecase::job_queue::JobData;
+
     /// 作ったジョブを覚えておき、`jobs_of` で持ち主のものだけを返す
     #[derive(Default)]
     struct FakeInbox {
@@ -389,6 +390,24 @@ mod tests {
         .await;
         assert_eq!(res.status(), StatusCode::BAD_REQUEST);
         assert!(inbox.jobs.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn create_job_puts_previews_on_the_interactive_queue() {
+        let inbox = FakeInbox::default();
+        let res = handle_create_job(
+            &FakeCallers,
+            &inbox,
+            &headers(Some("good")),
+            br#"{"type":"previewVoice","voiceId":"v1","count":2}"#,
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let jobs = inbox.jobs.lock().unwrap();
+        assert_eq!(
+            jobs[0].1.queue,
+            crate::usecase::job_queue::INTERACTIVE_QUEUE
+        );
     }
 
     #[tokio::test]
