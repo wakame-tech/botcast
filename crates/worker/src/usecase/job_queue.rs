@@ -29,6 +29,8 @@ use tracing_opentelemetry::OpenTelemetrySpanExt;
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
 /// 同時に実行するジョブの数（TTS・Node の子プロセス・ffmpeg がメモリを使うので少なめ）
 const DEFAULT_CONCURRENCY: usize = 2;
+/// 1 回に読む `queued` のジョブの数（取れないジョブがあっても後ろのジョブに進めるよう、空き枠より多めに読む）
+const QUEUED_PAGE: u32 = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -117,6 +119,24 @@ impl JobData {
         }
     }
 
+    /// レコードの `data` を寛容に読む。`status` さえ読めれば、ほかの項目は形が違えば無いものとする
+    /// （持ち主が書いた壊れた項目でジョブが読めず、`queued` のまま残ってキューを詰まらせないように。
+    /// `args` が解釈できないジョブは実行のときに `failed` にする）
+    fn lenient(data: &Value) -> Option<Self> {
+        let text = |key: &str| data[key].as_str().map(str::to_string);
+        Some(Self {
+            args: data["args"].clone(),
+            status: serde_json::from_value(data["status"].clone()).ok()?,
+            error: text("error"),
+            traceparent: text("traceparent"),
+            trace_id: text("trace_id"),
+            usage: serde_json::from_value(data["usage"].clone()).ok(),
+            worker_id: text("worker_id"),
+            started_at: text("started_at"),
+            finished_at: text("finished_at"),
+        })
+    }
+
     /// トレース ID（実行したトレース、まだなら積んだときのトレース）
     pub(crate) fn trace_id(&self) -> Option<String> {
         self.trace_id.clone().or_else(|| {
@@ -147,7 +167,7 @@ impl JobRecord {
             owner_id: record["owner_id"].as_str().map(str::to_string),
             version: record["version"].as_i64()?,
             created_at: record["created_at"].as_str().map(str::to_string),
-            data: serde_json::from_value(record["data"].clone()).ok()?,
+            data: JobData::lenient(&record["data"])?,
         })
     }
 }
@@ -390,7 +410,7 @@ impl JobRunner {
         }
         let queued = self
             .store
-            .list_by_status(JobStatus::Queued, free as u32)
+            .list_by_status(JobStatus::Queued, QUEUED_PAGE)
             .await?;
         let mut started = 0;
         for job in queued {
@@ -400,7 +420,10 @@ impl JobRunner {
             let claimed = job.data.claimed(&self.worker_id, now());
             match self.store.update_if(&job.id, job.version, &claimed).await {
                 // 別の worker・持ち主が先に書き換えた
-                Ok(None) => continue,
+                Ok(None) => {
+                    tracing::info!(job.id = %job.id, "job was changed before claiming; skipped");
+                    continue;
+                }
                 Err(e) => {
                     tracing::warn!(job.id = %job.id, "failed to claim job: {e:#}");
                     continue;
@@ -776,6 +799,74 @@ mod tests {
         assert_eq!(runner.clone().poll_once().await.unwrap(), 0);
         assert_eq!(runner.permits.available_permits(), 2);
         assert!(executor.ran.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn malformed_fields_written_by_the_owner_do_not_hide_the_job() {
+        let record = serde_json::json!({
+            "id": "j1",
+            "owner_id": "user:a",
+            "version": 3,
+            "data": {
+                "args": { "type": "generateAudio", "episodeId": "e1" },
+                "status": "queued",
+                "usage": { "inputTokens": "x" },
+                "error": 1
+            }
+        });
+        let job = JobRecord::from_record(&record).unwrap();
+        assert_eq!(job.data.status, JobStatus::Queued);
+        assert_eq!(job.data.usage, None);
+        assert_eq!(job.data.error, None);
+    }
+
+    #[tokio::test]
+    async fn job_that_cannot_be_claimed_does_not_block_the_next() {
+        /// 1 件目は取るたびにエラーになる
+        struct Broken(FakeStore);
+        #[async_trait]
+        impl JobStore for Broken {
+            async fn list_by_status(&self, s: JobStatus, l: u32) -> anyhow::Result<Vec<JobRecord>> {
+                self.0.list_by_status(s, l).await
+            }
+            async fn update_if(
+                &self,
+                id: &str,
+                v: i64,
+                d: &JobData,
+            ) -> anyhow::Result<Option<i64>> {
+                if id == "broken" {
+                    anyhow::bail!("CMS rejected the update");
+                }
+                self.0.update_if(id, v, d).await
+            }
+            async fn update(&self, id: &str, d: &JobData) -> anyhow::Result<()> {
+                self.0.update(id, d).await
+            }
+            async fn target_owner(&self, a: &Args) -> anyhow::Result<Option<String>> {
+                self.0.target_owner(a).await
+            }
+        }
+        let args = serde_json::json!({ "type": "generateAudio", "episodeId": "e1" });
+        let store = Arc::new(Broken(FakeStore {
+            jobs: Mutex::new(vec![
+                job("broken", "user:a", args.clone(), JobStatus::Queued),
+                job("broken", "user:a", args.clone(), JobStatus::Queued),
+                job("good", "user:a", args, JobStatus::Queued),
+            ]),
+            owners: HashMap::from([("e1".to_string(), "user:a".to_string())]),
+        }));
+        let executor = Arc::new(FakeExecutor::default());
+        let runner = Arc::new(JobRunner::new(
+            store.clone(),
+            executor.clone(),
+            "w1".to_string(),
+            2,
+        ));
+
+        assert_eq!(runner.clone().poll_once().await.unwrap(), 1);
+        wait_until_idle(&runner).await;
+        assert_eq!(store.0.job("good").data.status, JobStatus::Succeeded);
     }
 
     #[tokio::test]
