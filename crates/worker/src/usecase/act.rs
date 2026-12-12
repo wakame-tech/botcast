@@ -57,7 +57,7 @@ pub(crate) struct Persona {
     /// 世界の人物の id
     pub person: String,
     /// 世界の現地時刻 `YYYY-MM-DDTHH:MM`。無ければ今の時刻を世界のタイムゾーンで読む
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<String>,
 }
 
@@ -810,10 +810,15 @@ mod tests {
             created[0]["data"],
             json!({
                 "podcast_id": "p-jun", "voice": "bot-rf-rin",
-                "persona": { "world_id": "w1", "person": "rin", "at": null },
+                "persona": { "world_id": "w1", "person": "rin" },
                 "skills": [{ "source": "builtin" }]
             })
         );
+        // 作るレコードは appearances のスキーマを満たす（CMS が 400 にしない）
+        assert!(jsonschema::is_valid(
+            &crate::usecase::collections::appearances_schema("podcasts"),
+            &created[0]["data"]
+        ));
     }
 
     #[test]
