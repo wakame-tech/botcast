@@ -70,7 +70,7 @@ cd web && npm run check
 - 試聴のジョブ（`previewVoice`。`{ voiceId, text?, count? }`）: 声の持ち主がジョブの持ち主と同じことを確かめ、テイクごとの wav をジョブのレコードの `output_0` 〜 に上げ、`result` に `{ voiceId, engine, text, takes: [{ seed, field, contentType, elapsedMs }] }` を書く。`interactive` の終わったジョブは 1 時間で wav（ファイル）ごと消す（`JobRunner::with_retention`。10 分ごと）
 - ハンドラーが実行中に上げたファイル（`output_*`）は、終了時の書き戻しの前にレコードを読み直して残す（CMS の更新は `data` を丸ごと置き換えるため）
 - 実行の前に、対象（エピソードならその番組・番組）の `owner_id` がジョブの `owner_id` と同じことを確かめる。違う・対象が無い・`args` が解釈できなければ実行せず `failed`（LLM は番組の持ち主の API キーで呼ぶので、他人の番組のジョブを実行しない）。クライアントが書いた `usage` などの結果の項目は取るときに消す（形が違う項目は無いものとして読み、ジョブを読み飛ばさない）
-- 結果: `succeeded` / `failed`・`error`・`usage`（LLM のトークン数の合計。失敗したジョブの分も）・`trace_id`・`finished_at` を書き戻す。`GET /jobs` は呼び出し元のジョブを新しい順に 100 件
+- 結果: `succeeded` / `failed`・`error`・`usage`（LLM のトークン数の合計。失敗したジョブの分も）・`trace_id`・`finished_at` を書き戻す。web は CMS の `jobs` を読んで一覧にする（`read: owner` で自分のジョブだけ）
 - 種類ごとのタイムアウト（`JobHandler::timeout`）: 番組・エピソードは 2 時間、試聴は 5 分。過ぎたら実行を打ち切って `failed`
 - 終わったときにレコードを読み直せなければ結果を書かない（上げたファイルの情報を消さない）。ジョブは `running` のまま残り、次の起動時に `failed` になる
 - 起動時、自分（`WORKER_ID`、既定 `botcast-worker`）が `running` のまま残したジョブは `failed` にする（エピソードの生成は冪等でなく、やり直すと持ち主の API キーを二重に使うので、自動では再試行しない）
@@ -104,7 +104,7 @@ cd web && npm run check
 - 使える声は番組の持ち主（podcast の `owner_id`）の声だけ。`voices` は `read: owner`。配役の別名に数字だけは使えない。参照音声は `audio/*` で 20MB（`MAX_FILE_SIZE`）まで
 - 参照音声が優先: OpenAI 互換のエンジンでは `ref_audio` があれば参照音声で声を複製する（`voice_id` が空でも `none` でもよく、サーバー側の声の名前は `voice_id`（`none` なら slug）。`audio_generator` の `tts/openai.rs`）。参照音声がある声には caption（声の `caption`・セリフの `style`）を送らない（参照音声と食い違うと声が不安定になる。Irodori-TTS v4.1 のモデルカード）。caption と seed は参照音声が無い声（`voice_id: none`）だけで使う
 - caption だけの声は行ごと・絵文字で声色が揺れる。web の声の画面（持ち主だけ）の「試聴を作る」で同じ本文を seed を変えて何テイクか作り、選んだテイクを「この声を参照音声にする」（`ref_audio` にアップロードし、声の `seed` をそのテイクの seed にする）か「試聴用の音声にする」（`sample`）。参照音声にするなら 20〜30 秒以上読める数文がよい
-- 試聴は worker の `POST /voices/{voice_id}/previews`（`{ text?（既定は数文。600 文字まで）, count?（1〜4。既定 3） }` → `{ voiceId, engine, text, takes: [{ seed, contentType: audio/wav, audioBase64, elapsedMs }] }`。`usecase/voice_preview.rs`）。`POST /jobs` と同じ CMS の JWT で、CMS の `GET /users/me` で呼び出し元を調べ、声を `X-On-Behalf-Of` で読んで `owner_id` も確かめる（他人の声は 404 / 403）。テイクは順番に合成し（エンジンの `MAX_CONCURRENCY` はジョブと共有）、保存しない（同じ処理を試聴のジョブ `previewVoice` でも行える。web はジョブを使い、1 テイクずつ積んで終わるまで CMS を読み、出力の wav を取る）。全体のタイムアウトは 280 秒（nginx の 300 秒より短く）で、web は 1 テイクずつ呼ぶ。エンジンが設定されていなければ 503。span `voice.preview` / `voice.preview.take` には声の ID・エンジン・テイク数・seed・時間・バイト数だけを入れ、音声は入れない
+- 試聴は試聴のジョブ `previewVoice`（`{ voiceId, text?（既定は数文。600 文字まで）, count?（1〜4。既定 3） }`。`usecase/voice_preview.rs`・`usecase/job_queue.rs`）。声を `X-On-Behalf-Of` でジョブの持ち主として読み、`owner_id` も確かめる。テイクは順番に合成する（エンジンの `MAX_CONCURRENCY` はジョブと共有）。web は 1 テイクずつジョブを積み、終わるまで CMS を読み、出力の wav を取る。合成は 280 秒で打ち切る（ジョブのタイムアウト 5 分より短く）。span `voice.preview` / `voice.preview.take` には声の ID・エンジン・テイク数・seed・時間・バイト数だけを入れ、音声は入れない
 
 ## 音声ファイル
 
@@ -121,7 +121,7 @@ cd web && npm run check
 - Anthropic の API キーはユーザーの持ち込み。番組の持ち主が web のマイページ（本人のとき）の「設定」の「LLM の API キー」で CMS の `/t/{tenantId}/me/secrets/anthropic_api_key` に保存する（暗号化。web が読めるのは末尾 4 文字と更新日時だけ）
 - worker は台本生成のジョブで、番組の `owner_id` を `X-On-Behalf-Of` で代理して `GET /me/secrets/anthropic_api_key/value` で値を取り出し、そのジョブの間だけ使う（`usecase/llm_api_key.rs`）。キーは `ApiKey`（Debug / Display を伏せる）で持ち、ログ・span・エラーに出さない
 - キーが無い（持ち主がユーザーでない番組も）ときはジョブを「マイページで登録してください」のエラーで失敗させる。環境変数のキーは無い（`ANTHROPIC_API_KEY` は廃止）
-- LLM のトークン数は span（`chat {model}` / `agent.run` の `gen_ai.usage.*`）と、ジョブの引数の `usage`（合計。`GET /jobs` の `usage`）に残す。失敗したジョブの分も残す
+- LLM のトークン数は span（`chat {model}` / `agent.run` の `gen_ai.usage.*`）と、ジョブの引数の `usage`（合計。web のジョブ一覧に出す）に残す。失敗したジョブの分も残す
 
 ## 台本生成
 

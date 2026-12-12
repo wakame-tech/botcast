@@ -108,7 +108,7 @@ pub(crate) async fn enqueue_scheduled(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::usecase::job_queue::{JobRecord, JobStatus};
+    use crate::usecase::job_queue::JobStatus;
     use std::sync::Mutex;
 
     #[derive(Default)]
@@ -132,9 +132,6 @@ mod tests {
                 .unwrap()
                 .push((owner.to_string(), data.clone()));
             Ok("job1".to_string())
-        }
-        async fn jobs_of(&self, _: &str) -> anyhow::Result<Vec<JobRecord>> {
-            Ok(vec![])
         }
     }
 
