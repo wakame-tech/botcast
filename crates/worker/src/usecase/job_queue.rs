@@ -753,6 +753,8 @@ mod tests {
         let later = chrono::Utc::now() + chrono::Duration::hours(1);
         assert!(runner.purge_finished(later).await.unwrap() >= 1);
         assert!(cms.get(&id).await.unwrap().is_none());
+        // もう無いジョブ・ファイルを消してもエラーにしない（途中で失敗した掃除をやり直せる）
+        cms.delete(&id, &["output_0".to_string()]).await.unwrap();
 
         // 対象のエピソードが無ければ持ち主は無い
         let args = Args::GenerateAudio {

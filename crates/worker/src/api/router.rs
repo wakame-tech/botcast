@@ -29,7 +29,7 @@ async fn list_jobs(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Re
 /// web から引数（`Args`・`previewVoice`）を受け取り、呼び出し元のジョブを CMS の `jobs` に作る（`POST /jobs`）。
 ///
 /// botcast-cms の JWT（`Authorization: Bearer`）で CMS の `GET /users/me` を引いて呼び出し元を調べ、
-/// その人の持ち物としてジョブを作る。実行は [`crate::usecase::job_queue::JobRunner`] が CMS から取って行い、
+/// その人の持ち物としてジョブを作る。実行は [`agent_kit::jobs::JobRunner`] が CMS から取って行い、
 /// 対象の持ち主がジョブの持ち主と同じかはそこで確かめる
 #[instrument(skip(state, headers, body))]
 async fn create_job(

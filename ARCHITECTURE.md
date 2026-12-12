@@ -52,7 +52,7 @@ C4Container
 C4Component
   Container_Boundary(w, "worker") {
     Component(api, "api", "Axum", "/jobs（CMS の jobs を作る・読む）, /voices/{id}/previews, /version")
-    Component(runner, "JobRunner", "", "CMS の jobs を If-Match で取り、持ち主を確かめて実行・結果を書き戻す")
+    Component(runner, "JobRunner", "agent-kit", "queue（default / interactive）ごとに CMS の jobs を If-Match で取り、種類ごとのハンドラーで持ち主を確かめて実行・結果を書き戻す")
     Component(task, "TaskService", "", "ジョブの実行")
     Component(sync, "ScheduleSync", "", "番組の schedule を 60 秒ごとに kafru へ同期")
     Component(jobs, "jobs", "", "定期実行の発火で番組の持ち主のジョブを CMS に積む")

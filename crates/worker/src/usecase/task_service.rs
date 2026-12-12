@@ -54,7 +54,7 @@ impl Args {
 
 /// タスクのエンキューと実行を担当するサービス。
 ///
-/// ジョブは CMS の `jobs` に積まれ、[`super::job_queue::JobRunner`] が取って [`JobExecutor`] として実行する。
+/// ジョブは CMS の `jobs` に積まれ、[`agent_kit::jobs::JobRunner`] が取って [`JobExecutor`] として実行する。
 ///
 /// # タスクフロー
 ///

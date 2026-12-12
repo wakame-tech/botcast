@@ -283,13 +283,13 @@ impl CmsClient {
             .collect()
     }
 
-    /// レコードを削除する（ファイルは消えないので、先に [`Self::delete_file`] で消す）
+    /// レコードを削除する（ファイルは消えないので、先に [`Self::delete_file`] で消す）。無ければ何もしない
     pub(crate) async fn delete_record(
         &self,
         collection: &str,
         record_id: &str,
     ) -> anyhow::Result<()> {
-        traced_cms_call(
+        let result = traced_cms_call_raw(
             "DELETE",
             "/t/{tenantId}/records/{collectionId}/{recordId}",
             record_api::record_api_delete(
@@ -303,18 +303,19 @@ impl CmsClient {
                 },
             ),
         )
-        .await?;
-        Ok(())
+        .await;
+        ok_if_missing(result)
     }
 
-    /// レコードのフィールドに保存したファイルを削除する
+    /// レコードのフィールドに保存したファイルを削除する。レコードが無ければ何もしない
+    /// （CMS はファイルが無くてもフィールドを消して成功する）
     pub(crate) async fn delete_file(
         &self,
         collection: &str,
         record_id: &str,
         field: &str,
     ) -> anyhow::Result<()> {
-        traced_cms_call(
+        let result = traced_cms_call_raw(
             "DELETE",
             "/t/{tenantId}/records/{collectionId}/{recordId}/images/{fieldName}",
             record_api::record_api_delete_image(
@@ -328,8 +329,8 @@ impl CmsClient {
                 },
             ),
         )
-        .await?;
-        Ok(())
+        .await;
+        ok_if_missing(result)
     }
 
     /// `owner` の秘密情報 `name` の値を `X-On-Behalf-Of` で取り出す。設定が無ければ（404）`None`。
@@ -648,6 +649,15 @@ pub(crate) async fn traced_cms_call_raw<T, E>(
         }
     }
     result
+}
+
+/// 消す操作で、もう無い（404）なら成功とする（途中で失敗した掃除をやり直せるように）
+fn ok_if_missing<E: Debug>(result: Result<(), CmsError<E>>) -> anyhow::Result<()> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(CmsError::ResponseError(res)) if res.status == reqwest::StatusCode::NOT_FOUND => Ok(()),
+        Err(e) => Err(cms_error(e)),
+    }
 }
 
 /// 生成クライアントのエラーを、CMS の状態コードと本文が分かる anyhow のエラーにする
