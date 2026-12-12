@@ -147,7 +147,7 @@ mod tests {
                 "llm",
                 json!({ "cron": "0 0 22 * * Sun *", "enabled": true, "generator": "llm", "prompt": "今週の記事を紹介して" }),
             ),
-            // llm で prompt が無い・空なら動かせない
+            // llm は prompt が無い・空でも動かせる（番組の題名・説明と skill で書く）
             podcast(
                 "noprompt",
                 json!({ "cron": "0 0 22 * * Sun *", "enabled": true, "generator": "llm" }),
@@ -170,6 +170,9 @@ mod tests {
             .into_iter()
             .map(|d| d.name)
             .collect();
-        assert_eq!(names, vec!["podcast:llm".to_string()]);
+        assert_eq!(
+            names,
+            vec!["podcast:llm", "podcast:noprompt", "podcast:blank"]
+        );
     }
 }

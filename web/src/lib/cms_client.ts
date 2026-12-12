@@ -19,7 +19,7 @@ export interface PodcastSchedule {
 	enabled: boolean;
 	/** スクリプトに渡す引数の値 (スクリプトの `arguments` JSON Schema に従う) */
 	arguments?: Record<string, unknown>;
-	/** `llm` のときの LLM への指示 (必須) */
+	/** `llm` のときの LLM への指示 (任意。無ければ番組の題名・説明と skill で書く) */
 	prompt?: string;
 	/** 事前に取得して台本の材料にする URL (worker が `fetch_allowed_hosts` のホストだけ取得する) */
 	sources?: string[];
@@ -28,7 +28,7 @@ export interface PodcastSchedule {
 /** 定期実行で生成できる設定か (worker の `ScheduleConfig::is_runnable` と同じ条件) */
 export function isScheduleRunnable(schedule?: PodcastSchedule): boolean {
 	if (!schedule) return false;
-	if (schedule.generator === "llm") return !!schedule.prompt?.trim();
+	if (schedule.generator === "llm") return true;
 	return !!schedule.script_id;
 }
 

@@ -315,7 +315,7 @@ pub(crate) fn podcasts_schema(scripts_id: &str, worlds_id: &str) -> Value {
                     "enabled": { "type": "boolean" },
                     // 値はスクリプトの `arguments` (JSON Schema) に従う
                     "arguments": { "type": "object" },
-                    // LLM モードの指示
+                    // LLM モードの指示（任意。無ければ番組の題名・説明と skill で書く）
                     "prompt": { "type": "string", "maxLength": SCHEDULE_PROMPT_MAX_LENGTH },
                     // 事前に取得して台本の材料にする URL（worker が `fetch_allowed_hosts` のホストだけ取得する）
                     "sources": {
@@ -325,7 +325,7 @@ pub(crate) fn podcasts_schema(scripts_id: &str, worlds_id: &str) -> Value {
                     }
                 },
                 "required": ["cron", "enabled"],
-                // script（既定）は script_id、llm は prompt が要る
+                // script（既定）は script_id が要る。llm は prompt も任意
                 "anyOf": [
                     {
                         "properties": { "generator": { "const": "script" } },
@@ -333,7 +333,7 @@ pub(crate) fn podcasts_schema(scripts_id: &str, worlds_id: &str) -> Value {
                     },
                     {
                         "properties": { "generator": { "const": "llm" } },
-                        "required": ["generator", "prompt"]
+                        "required": ["generator"]
                     }
                 ],
                 "additionalProperties": false
@@ -789,10 +789,10 @@ mod tests {
             &s,
             json!({ "title": "t", "icon": "🎙️", "schedule": llm })
         ));
-        // llm は script_id が要らず、prompt が要る
+        // llm は script_id も prompt も要らない
         let mut no_prompt = llm.clone();
         no_prompt.as_object_mut().unwrap().remove("prompt");
-        assert!(!valid(
+        assert!(valid(
             &s,
             json!({ "title": "t", "icon": "🎙️", "schedule": no_prompt })
         ));

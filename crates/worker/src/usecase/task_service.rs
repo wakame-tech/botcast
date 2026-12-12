@@ -1,6 +1,6 @@
 use super::agent_service::{LocalTool, Usage};
 use super::cms_client::CmsClient;
-use super::episode_generation::EpisodeGenerationService;
+use super::episode_generation::{owner_instruction, podcast_profile, EpisodeGenerationService};
 use super::episode_service::EpisodeService;
 use super::fetch_url_tool::{FetchUrlTool, FETCH_URL_SYSTEM_PROMPT};
 use super::job_queue::JobExecutor;
@@ -31,6 +31,8 @@ pub(crate) enum Args {
     },
     GenerateScript {
         episode_id: String,
+        /// 持ち主の指示（空なら番組の題名・説明と skill に沿って書く）
+        #[serde(default)]
         prompt: String,
         /// 台本を生成したあと、同じジョブで続けて音声も生成する
         #[serde(default)]
@@ -199,7 +201,12 @@ impl TaskService {
             .set;
         system.push_str(&skills.system_prompt());
 
-        let mut full_prompt = format!("エピソードID: {}\n\n{}", episode_id, prompt);
+        // 指示は任意。無ければ番組の題名・説明と skill に沿って書かせる
+        let mut full_prompt = format!(
+            "{}\nエピソードID: {episode_id}\n\n{}",
+            podcast_profile(&podcast),
+            owner_instruction(Some(prompt))
+        );
         if let Some(cast) = cast_prompt(&cast) {
             full_prompt.push_str("\n\n");
             full_prompt.push_str(&cast);

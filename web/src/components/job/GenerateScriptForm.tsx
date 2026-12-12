@@ -30,10 +30,9 @@ export function GenerateScriptForm({
 		<form onSubmit={handleSubmit} className="grid gap-3">
 			<Textarea
 				aria-label="台本の指示"
-				placeholder="台本の指示"
+				placeholder="今回の指示 (任意。空なら番組の題名・説明と skill に沿って書きます)"
 				value={prompt}
 				onChange={(e) => setPrompt(e.target.value)}
-				required
 			/>
 			<div className="flex items-center gap-2">
 				<Button type="submit" size="sm" disabled={enqueue.isPending}>
