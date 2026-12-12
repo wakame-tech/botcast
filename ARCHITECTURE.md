@@ -33,14 +33,15 @@ C4Container
     Container(worker, "worker", "Rust", "CMS の jobs を取って実行・定期実行同期（HTTP は持たない）")
     Container(mcp, "botcast-cms MCP", "Node.js", "worker の子プロセス")
     ContainerDb(kafru, "kafru DB", "SurrealDB", "定期実行の cron")
+    Container(otel, "otel-collector / Jaeger", "OpenTelemetry", "トレースを集めて見る")
   }
 
   Rel(user, web, "使う")
-  Rel(web, cms, "CRUD", "JWT")
-  Rel(web, cms, "jobs を作る・読む（試聴を含む）", "JWT")
-  Rel(worker, cms, "jobs を読んで取る・結果を書く・保存・スクリプト実行", "X-Api-Key")
-  Rel(worker, mcp, "ツール呼び出し", "stdio")
-  Rel(mcp, cms, "CRUD", "X-Api-Key")
+  Rel(web, cms, "CRUD・jobs を作る・読む（試聴を含む）", "JWT")
+  Rel(worker, cms, "jobs を読んで取る・結果を書く・保存・スクリプト実行", "X-Api-Key（service）")
+  Rel(worker, mcp, "台本生成の LLM のツール呼び出し", "stdio")
+  Rel(mcp, cms, "読み取りだけ（番組の持ち主として）", "X-Api-Key + X-On-Behalf-Of")
+  Rel(worker, otel, "トレース", "OTLP")
   Rel(worker, kafru, "スケジュール")
   Rel(worker, claude, "Messages API")
   Rel(worker, tts, "HTTP")
@@ -51,8 +52,9 @@ C4Container
 ```mermaid
 C4Component
   Container_Boundary(w, "worker") {
-    Component(runner, "JobRunner", "agent-kit", "queue（default / interactive）ごとに CMS の jobs を If-Match で取り、種類ごとのハンドラーで持ち主を確かめて実行・結果を書き戻す")
-    Component(task, "TaskService", "", "ジョブの実行")
+    Component(runner, "JobRunner", "agent-kit", "queue（default / interactive）ごとに CMS の jobs を If-Match で取り、種類ごとのハンドラーで持ち主を確かめて実行・結果を書き戻す。タイムアウト・起動時の後始末・終わった試聴の削除")
+    Component(task, "TaskHandler / TaskService", "", "番組・エピソードのジョブ（queue default）")
+    Component(preview, "PreviewVoiceHandler", "", "声の試聴のジョブ（queue interactive）。テイクの wav をジョブの output_* に上げる")
     Component(sync, "ScheduleSync", "", "番組の schedule を 60 秒ごとに kafru へ同期")
     Component(jobs, "jobs", "", "定期実行の発火で番組の持ち主のジョブを CMS に積む")
     Component(gen, "episode_generation / AgentService", "", "お便りエピソード生成・LLM 台本生成")
@@ -61,14 +63,15 @@ C4Component
   ContainerDb(kafru, "kafru DB", "SurrealDB")
   System_Ext(cms, "botcast-cms")
 
-  Rel(api, cms, "jobs を作る・読む（呼び出し元として）")
   Rel(runner, cms, "jobs を取る・結果を書く")
   Rel(runner, task, "")
+  Rel(runner, preview, "")
   Rel(sync, kafru, "スケジュール登録")
   Rel(jobs, kafru, "発火")
   Rel(jobs, cms, "jobs を作る（X-On-Behalf-Of）")
   Rel(task, gen, "")
-  Rel(jobs, audio, "")
+  Rel(task, audio, "")
+  Rel(preview, audio, "")
   Rel(gen, cms, "/t/{tenantId}/scripts 実行・保存")
   Rel(audio, cms, "mp3 / srt 保存")
 ```
