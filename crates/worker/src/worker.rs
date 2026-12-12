@@ -34,12 +34,7 @@ pub fn start_job_runner(provider: Arc<Provider>) {
             files: provider.cms.clone(),
         },
         crate::usecase::world_lint::LintWorldHandler {
-            worlds: crate::usecase::worlds::world_store_from_env().map(|store| {
-                Arc::new(crate::usecase::worlds::WorldAccess {
-                    records: provider.cms.clone(),
-                    store,
-                })
-            }),
+            worlds: provider.worlds.clone(),
             linter: Arc::new(worldline_runner::WorldlineCli::from_env()),
         },
         provider.cms.clone(),
