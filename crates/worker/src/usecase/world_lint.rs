@@ -24,8 +24,9 @@ enum LintArgs {
 }
 
 fn parse(job: &JobRecord) -> Result<(String, Vec<Change>), String> {
-    let LintArgs::LintWorld { world_id, changes } = serde_json::from_value(job.data.args.clone())
-        .map_err(|e| format!("ジョブの引数が正しくありません: {e}"))?;
+    let LintArgs::LintWorld { world_id, changes } =
+        serde_json::from_value(job.data.args.clone())
+            .map_err(|e| format!("ジョブの引数が正しくありません: {e}"))?;
     Ok((world_id, changes))
 }
 
@@ -108,7 +109,11 @@ mod tests {
         async fn lint(&self, dir: &std::path::Path) -> anyhow::Result<LintReport> {
             let bad = dir.join("chapters/bad.pug").exists();
             Ok(LintReport {
-                exit: if bad { LintExit::Violations } else { LintExit::Clean },
+                exit: if bad {
+                    LintExit::Violations
+                } else {
+                    LintExit::Clean
+                },
                 json: if bad {
                     json!({ "diags": [{ "rule": "names", "sev": "error", "msg": "m", "data": {}, "facts": ["x"], "who": [] }] })
                 } else {
@@ -165,12 +170,18 @@ mod tests {
         assert!(h.authorize(&job("user:a", args.clone())).await.is_ok());
         assert!(h.authorize(&job("user:b", args)).await.is_err());
         assert!(h
-            .authorize(&job("user:a", json!({ "type": "lintWorld", "worldId": "missing" })))
+            .authorize(&job(
+                "user:a",
+                json!({ "type": "lintWorld", "worldId": "missing" })
+            ))
             .await
             .is_err());
         // repo の名前は引数から受け取らない
         assert!(h
-            .authorize(&job("user:a", json!({ "type": "lintWorld", "worldId": id, "repo": "w-x" })))
+            .authorize(&job(
+                "user:a",
+                json!({ "type": "lintWorld", "worldId": id, "repo": "w-x" })
+            ))
             .await
             .is_err());
     }
@@ -198,7 +209,10 @@ mod tests {
             linter: Arc::new(FakeLinter),
         };
         let err = h
-            .authorize(&job("user:a", json!({ "type": "lintWorld", "worldId": "w1" })))
+            .authorize(&job(
+                "user:a",
+                json!({ "type": "lintWorld", "worldId": "w1" }),
+            ))
             .await
             .unwrap_err();
         assert!(err.contains("設定されていません"));

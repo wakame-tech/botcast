@@ -68,7 +68,10 @@ impl ArtifactsRemotes {
     }
 
     fn url(&self, route: &str) -> String {
-        format!("{}/artifacts/namespaces/{}{route}", self.api_base, self.namespace)
+        format!(
+            "{}/artifacts/namespaces/{}{route}",
+            self.api_base, self.namespace
+        )
     }
 
     async fn post<T: DeserializeOwned>(
@@ -200,16 +203,22 @@ mod tests {
             Json(body): Json<serde_json::Value>,
         ) -> (axum::http::StatusCode, Json<serde_json::Value>) {
             let auth = headers["authorization"].to_str().unwrap().to_string();
-            seen.lock().unwrap().push(("repos".into(), auth, body.clone()));
+            seen.lock()
+                .unwrap()
+                .push(("repos".into(), auth, body.clone()));
             if body["name"] == "taken" {
                 return (
                     axum::http::StatusCode::CONFLICT,
-                    Json(json!({ "success": false, "errors": [{ "code": 10201, "message": "Already exists" }], "result": null })),
+                    Json(
+                        json!({ "success": false, "errors": [{ "code": 10201, "message": "Already exists" }], "result": null }),
+                    ),
                 );
             }
             (
                 axum::http::StatusCode::OK,
-                Json(json!({ "success": true, "errors": [], "result": { "id": "r1", "name": body["name"], "default_branch": "main", "remote": "x", "token": "t" } })),
+                Json(
+                    json!({ "success": true, "errors": [], "result": { "id": "r1", "name": body["name"], "default_branch": "main", "remote": "x", "token": "t" } }),
+                ),
             )
         }
         async fn tokens(
@@ -219,7 +228,9 @@ mod tests {
         ) -> Json<serde_json::Value> {
             let auth = headers["authorization"].to_str().unwrap().to_string();
             seen.lock().unwrap().push(("tokens".into(), auth, body));
-            Json(json!({ "success": true, "errors": [], "result": { "id": "t1", "plaintext": "art_v2_x_abc?expires=1", "scope": "read", "expires_at": "2026-12-12T00:00:00Z" } }))
+            Json(
+                json!({ "success": true, "errors": [], "result": { "id": "t1", "plaintext": "art_v2_x_abc?expires=1", "scope": "read", "expires_at": "2026-12-12T00:00:00Z" } }),
+            )
         }
         let app = Router::new()
             .route("/artifacts/namespaces/ns/repos", post(repos))
@@ -235,7 +246,12 @@ mod tests {
     async fn creates_repos_and_issues_short_tokens() {
         let seen: Seen = Default::default();
         let base = serve(seen.clone()).await;
-        let r = ArtifactsRemotes::with_bases(&base, "https://acc.artifacts.example", "ns", "API".into());
+        let r = ArtifactsRemotes::with_bases(
+            &base,
+            "https://acc.artifacts.example",
+            "ns",
+            "API".into(),
+        );
 
         r.create_repo("w-1").await.unwrap();
         let remote = r.remote("w-1", false).await.unwrap();
@@ -247,8 +263,14 @@ mod tests {
 
         let seen = seen.lock().unwrap();
         assert_eq!(seen[0].1, "Bearer API");
-        assert_eq!(seen[0].2, json!({ "name": "w-1", "default_branch": "main" }));
-        assert_eq!(seen[1].2, json!({ "repo": "w-1", "scope": "read", "ttl": 600 }));
+        assert_eq!(
+            seen[0].2,
+            json!({ "name": "w-1", "default_branch": "main" })
+        );
+        assert_eq!(
+            seen[1].2,
+            json!({ "repo": "w-1", "scope": "read", "ttl": 600 })
+        );
         // Debug にトークンを出さない
         assert!(!format!("{r:?}").contains("API\""));
         assert!(!format!("{remote:?}").contains("art_v2"));

@@ -27,6 +27,16 @@ pub struct McpClient {
     tools: Vec<Tool>,
     /// 毎回の呼び出しに入れる引数（LLM の引数を上書きする）
     fixed_args: JsonObject,
+    /// 呼び出しの前に断るかを決める
+    guard: Option<ToolGuard>,
+}
+
+/// ツールを呼ぶ前に名前と引数（LLM の引数）を見て、断るならその理由を返す（LLM にはツールのエラーとして返す）
+pub type ToolGuard = std::sync::Arc<dyn Fn(&str, &Value) -> Option<String> + Send + Sync>;
+
+/// guard が断れば、ツールのエラーとして返す本文
+fn denied(guard: Option<&ToolGuard>, name: &str, arguments: &Value) -> Option<String> {
+    guard.and_then(|g| g(name, arguments))
 }
 
 /// `fixed_args` のキーを入力スキーマ（`properties` / `required`）から外す。LLM に選ばせない
@@ -103,7 +113,14 @@ impl McpClient {
             service,
             tools,
             fixed_args,
+            guard: None,
         })
+    }
+
+    /// ツールを呼ぶ前の guard を付ける
+    pub fn with_guard(mut self, guard: ToolGuard) -> Self {
+        self.guard = Some(guard);
+        self
     }
 
     pub fn tools(&self) -> &[Tool] {
@@ -152,6 +169,9 @@ impl McpClient {
         arguments: Value,
         meta: Option<RequestMetaObject>,
     ) -> anyhow::Result<(String, bool)> {
+        if let Some(reason) = denied(self.guard.as_ref(), &name, &arguments) {
+            return Ok((reason, true));
+        }
         let mut params = CallToolRequestParams::new(name)
             .with_arguments(merge_args(arguments, &self.fixed_args));
         params.meta = meta;
@@ -189,6 +209,19 @@ impl McpClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn denied_uses_guard_and_passes_without_one() {
+        let guard: ToolGuard = std::sync::Arc::new(|name: &str, _args: &Value| {
+            (name == "secret").then(|| "no".to_string())
+        });
+        assert_eq!(
+            denied(Some(&guard), "secret", &Value::Null),
+            Some("no".to_string())
+        );
+        assert_eq!(denied(Some(&guard), "ok", &Value::Null), None);
+        assert_eq!(denied(None, "secret", &Value::Null), None);
+    }
     use crate::testing::test_subscriber;
     use serde_json::json;
 

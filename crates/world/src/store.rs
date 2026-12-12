@@ -145,7 +145,9 @@ mod tests {
             &[
                 put("chapters/00.pug", "new"),
                 put("chapters/01.pug", "b"),
-                Change::Delete { path: p("text/x.md") },
+                Change::Delete {
+                    path: p("text/x.md"),
+                },
                 Change::Delete {
                     path: p("text/missing.md"),
                 },
@@ -166,7 +168,9 @@ mod tests {
         let c: Change =
             serde_json::from_str(r#"{ "op": "put", "path": "text/a.md", "body": "x" }"#).unwrap();
         assert_eq!(c, put("text/a.md", "x"));
-        assert!(serde_json::from_str::<Change>(r#"{ "op": "delete", "path": "../a.md" }"#).is_err());
+        assert!(
+            serde_json::from_str::<Change>(r#"{ "op": "delete", "path": "../a.md" }"#).is_err()
+        );
     }
 
     #[tokio::test]

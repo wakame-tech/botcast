@@ -37,6 +37,7 @@ pub async fn cms_mcp_client(
     mcp_cmd: &str,
     mcp_args: &[&str],
     owner: &str,
+    allowed_collections: Option<Vec<String>>,
 ) -> anyhow::Result<McpClient> {
     let tenant = std::env::var("CMS_TENANT").unwrap_or_else(|_| "botcast".to_string());
     let fixed_args = cms_fixed_args(tenant, owner);
@@ -48,12 +49,75 @@ pub async fn cms_mcp_client(
     ) {
         command.env(OTEL_EXPORTER_OTLP_ENDPOINT, endpoint);
     }
-    McpClient::spawn(command, fixed_args).await
+    let client = McpClient::spawn(command, fixed_args).await?;
+    Ok(match allowed_collections {
+        Some(ids) => client.with_guard(allow_collections(ids)),
+        None => client,
+    })
+}
+
+/// 台本生成の LLM が読んでよいコレクションの名前。持ち主が読めるものでも、世界の裏設定の lint を抱えた
+/// `jobs` などには届かせない（断るものを並べると増えたときに漏れるので、読んでよいものを並べる）
+pub(crate) const LLM_READABLE_COLLECTIONS: &[&str] = &["podcasts", "episodes", "mails"];
+
+/// `allowed`（コレクションの ID）以外を指す呼び出しを断る guard。
+/// `RecordApi_referencedBy` は結果のコレクション（`collection_id`）も許可リストに入っていること
+/// （指定しないと、指しているレコードをコレクションを問わず返すため）
+pub(crate) fn allow_collections(allowed: Vec<String>) -> agent_kit::mcp_client::ToolGuard {
+    std::sync::Arc::new(move |name: &str, args: &serde_json::Value| {
+        let ok = |key: &str| {
+            args[key]
+                .as_str()
+                .map(|c| c.strip_prefix("collection:").unwrap_or(c))
+                .is_some_and(|c| allowed.iter().any(|a| a == c))
+        };
+        let path_ok = args.get("collectionId").is_none() || ok("collectionId");
+        let refs_ok = name != "RecordApi_referencedBy" || ok("collection_id");
+        (!(path_ok && refs_ok)).then(|| {
+            format!(
+                "このコレクションは読めません（読めるのは {} だけ）",
+                LLM_READABLE_COLLECTIONS.join(" / ")
+            )
+        })
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guard_allows_only_listed_collections() {
+        use serde_json::json;
+        let g = allow_collections(vec!["p".to_string(), "e".to_string(), "m".to_string()]);
+        assert!(g("RecordApi_list", &json!({ "collectionId": "e" })).is_none());
+        assert!(g(
+            "RecordApi_read",
+            &json!({ "collectionId": "collection:p", "recordId": "r" })
+        )
+        .is_none());
+        assert!(g("CollectionApi_list", &json!({})).is_none());
+        // 世界・ジョブ・知らないコレクションは断る
+        assert!(g("RecordApi_list", &json!({ "collectionId": "worlds_id" })).is_some());
+        assert!(g("RecordApi_list", &json!({ "collectionId": "jobs_id" })).is_some());
+        assert!(g("RecordApi_list", &json!({ "collectionId": 1 })).is_some());
+        // referencedBy は結果のコレクションの指定が要る
+        assert!(g(
+            "RecordApi_referencedBy",
+            &json!({ "collectionId": "p", "recordId": "r" })
+        )
+        .is_some());
+        assert!(g(
+            "RecordApi_referencedBy",
+            &json!({ "collectionId": "p", "recordId": "r", "collection_id": "e" })
+        )
+        .is_none());
+        assert!(g(
+            "RecordApi_referencedBy",
+            &json!({ "collectionId": "p", "recordId": "r", "collection_id": "jobs_id" })
+        )
+        .is_some());
+    }
 
     #[test]
     fn tenant_and_owner_are_fixed_by_the_worker() {
@@ -89,7 +153,7 @@ mod tests {
     async fn make_client() -> McpClient {
         let path = mcp_server_path();
         let args: Vec<&str> = path.split_whitespace().collect();
-        cms_mcp_client("node", &args, &test_owner())
+        cms_mcp_client("node", &args, &test_owner(), None)
             .await
             .expect("failed to create client")
     }
@@ -125,7 +189,7 @@ mod tests {
     async fn mcp_client_lists_tools() {
         let path = mcp_server_path();
         let args: Vec<&str> = path.split_whitespace().collect();
-        let client = cms_mcp_client("node", &args, &test_owner())
+        let client = cms_mcp_client("node", &args, &test_owner(), None)
             .await
             .expect("failed to create client");
         let tools = client.tools();
@@ -217,7 +281,7 @@ mod tests {
     async fn mcp_client_calls_record_list() {
         let path = mcp_server_path();
         let args: Vec<&str> = path.split_whitespace().collect();
-        let client = cms_mcp_client("node", &args, &test_owner())
+        let client = cms_mcp_client("node", &args, &test_owner(), None)
             .await
             .expect("failed to create client");
         let tool_names: Vec<&str> = client.tools().iter().map(|t| t.name.as_ref()).collect();

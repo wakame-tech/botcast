@@ -76,7 +76,10 @@ impl<R: GitRemotes> GitWorldStore<R> {
             Some(token) => {
                 c.env("GIT_CONFIG_COUNT", "1")
                     .env("GIT_CONFIG_KEY_0", "http.extraHeader")
-                    .env("GIT_CONFIG_VALUE_0", format!("Authorization: Bearer {token}"));
+                    .env(
+                        "GIT_CONFIG_VALUE_0",
+                        format!("Authorization: Bearer {token}"),
+                    );
             }
             None => {
                 c.env("GIT_CONFIG_COUNT", "0");
@@ -103,17 +106,36 @@ impl<R: GitRemotes> GitWorldStore<R> {
         self.run(
             dir,
             remote,
-            &["clone", "--quiet", "--depth", "1", "--branch", BRANCH, &remote.url, "."],
+            &[
+                "clone",
+                "--quiet",
+                "--depth",
+                "1",
+                "--branch",
+                BRANCH,
+                &remote.url,
+                ".",
+            ],
         )
         .await?;
-        Ok(Revision(self.run(dir, remote, &["rev-parse", "HEAD"]).await?))
+        Ok(Revision(
+            self.run(dir, remote, &["rev-parse", "HEAD"]).await?,
+        ))
     }
 
     async fn remote_head(&self, dir: &Path, remote: &GitRemote) -> anyhow::Result<Revision> {
         let out = self
-            .run(dir, remote, &["ls-remote", &remote.url, &format!("refs/heads/{BRANCH}")])
+            .run(
+                dir,
+                remote,
+                &["ls-remote", &remote.url, &format!("refs/heads/{BRANCH}")],
+            )
             .await?;
-        let sha = out.split_whitespace().next().unwrap_or_default().to_string();
+        let sha = out
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_string();
         anyhow::ensure!(!sha.is_empty(), "remote has no {BRANCH}");
         Ok(Revision(sha))
     }
@@ -134,11 +156,20 @@ impl<R: GitRemotes> WorldStore for GitWorldStore<R> {
         let tmp = tempfile::tempdir()?;
         let dir = tmp.path();
         // 空の repo の clone に頼らないよう、空の最初の commit を push しておく
-        self.run(dir, &remote, &["init", "--quiet", "-b", BRANCH]).await?;
-        self.run(dir, &remote, &["commit", "--quiet", "--allow-empty", "-m", "世界を作る"])
+        self.run(dir, &remote, &["init", "--quiet", "-b", BRANCH])
             .await?;
-        self.run(dir, &remote, &["push", "--quiet", &remote.url, &format!("HEAD:{BRANCH}")])
-            .await?;
+        self.run(
+            dir,
+            &remote,
+            &["commit", "--quiet", "--allow-empty", "-m", "世界を作る"],
+        )
+        .await?;
+        self.run(
+            dir,
+            &remote,
+            &["push", "--quiet", &remote.url, &format!("HEAD:{BRANCH}")],
+        )
+        .await?;
         Ok(())
     }
 
@@ -197,7 +228,9 @@ impl<R: GitRemotes> WorldStore for GitWorldStore<R> {
             }
             return Err(anyhow::anyhow!("git push failed: {}", stderr.trim()).into());
         }
-        Ok(Revision(self.run(dir, &remote, &["rev-parse", "HEAD"]).await?))
+        Ok(Revision(
+            self.run(dir, &remote, &["rev-parse", "HEAD"]).await?,
+        ))
     }
 }
 
@@ -354,8 +387,7 @@ mod tests {
         }
         let mut remotes = LocalRemotes::new(tmp.path());
         remotes.bearer = Some("SECRET-TOKEN".to_string());
-        let s = GitWorldStore::new(remotes)
-        .with_git(fake.display().to_string());
+        let s = GitWorldStore::new(remotes).with_git(fake.display().to_string());
         let err = s.load("w-1").await.unwrap_err();
         assert!(!format!("{err:#}").contains("SECRET-TOKEN"));
         let log = std::fs::read_to_string(&log).unwrap();

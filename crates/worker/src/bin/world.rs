@@ -61,7 +61,10 @@ async fn main() -> anyhow::Result<()> {
             owner,
         } => {
             let rev = cli::export(&world_id, &dir, &owner).await?;
-            println!("exported world {world_id} to {} (revision {rev})", dir.display());
+            println!(
+                "exported world {world_id} to {} (revision {rev})",
+                dir.display()
+            );
         }
         Command::Lint { world_id, owner } => {
             let (rev, report) = cli::lint(&world_id, &owner).await?;

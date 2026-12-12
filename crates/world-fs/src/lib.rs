@@ -172,7 +172,11 @@ mod tests {
         let paths: Vec<&str> = s.files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(
             paths,
-            vec!["chapters/00-setting.pug", "chapters/0001-ep.pug", "text/ep1.md"]
+            vec![
+                "chapters/00-setting.pug",
+                "chapters/0001-ep.pug",
+                "text/ep1.md"
+            ]
         );
         assert_eq!(s.revision, revision_of(&s.files));
     }

@@ -78,7 +78,10 @@ impl CmsConn {
         *ids = collections
             .into_iter()
             .map(|c| {
-                let id = c.id.strip_prefix("collection:").unwrap_or(&c.id).to_string();
+                let id =
+                    c.id.strip_prefix("collection:")
+                        .unwrap_or(&c.id)
+                        .to_string();
                 (c.name, id)
             })
             .collect();
@@ -211,7 +214,9 @@ impl CmsWorldStore {
 impl WorldStore for CmsWorldStore {
     /// CMS はレコードの ID をサーバーが決めるので、呼ぶ側の ID では作れない
     async fn create(&self, world: &str) -> anyhow::Result<()> {
-        anyhow::bail!("CMS assigns world ids; use CmsWorldStore::create_world instead of create({world})")
+        anyhow::bail!(
+            "CMS assigns world ids; use CmsWorldStore::create_world instead of create({world})"
+        )
     }
 
     async fn load(&self, world: &str) -> anyhow::Result<WorldSnapshot> {
