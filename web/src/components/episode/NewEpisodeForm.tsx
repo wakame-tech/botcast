@@ -72,13 +72,16 @@ export function NewEpisodeForm({
 					required
 				/>
 			</Field>
-			<Field label="台本の指示" htmlFor="episode-prompt">
+			<Field
+				label="台本の指示 (任意)"
+				htmlFor="episode-prompt"
+				hint="空なら番組の題名・説明と skill に沿って書きます"
+			>
 				<Textarea
 					id="episode-prompt"
 					className="min-h-28"
 					value={prompt}
 					onChange={(e) => setPrompt(e.target.value)}
-					required
 				/>
 			</Field>
 			<label className="flex items-center gap-2 text-sm">
