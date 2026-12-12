@@ -6439,6 +6439,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "world-git"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "world",
+ "world-fs",
+]
+
+[[package]]
 name = "worldline-runner"
 version = "0.1.0"
 dependencies = [

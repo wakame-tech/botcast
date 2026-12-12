@@ -1,0 +1,17 @@
+[package]
+name = "world-git"
+version = "0.1.0"
+edition = "2021"
+description = "世界を git の remote（Cloudflare Artifacts など）に置く WorldStore"
+
+[dependencies]
+world = { path = "../world" }
+world-fs = { path = "../world-fs" }
+anyhow = "1.0.86"
+async-trait = "0.1.83"
+tempfile = "3"
+tokio = { version = "1.39.3", features = ["fs", "process"] }
+tracing = "0.1.37"
+
+[dev-dependencies]
+tokio = { version = "1.39.3", features = ["fs", "macros", "process", "rt-multi-thread"] }
