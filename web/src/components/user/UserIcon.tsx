@@ -1,34 +1,19 @@
-import { Link } from "@tanstack/react-router";
 import Avatar from "boring-avatars";
 
-interface UserIconProps {
-	size?: string;
+/** ユーザーのアバター (ID から作る模様。teal と灰色) */
+export function UserAvatar({
+	userId,
+	size = "2rem",
+}: {
 	userId: string;
-	label?: string | null;
-}
-
-export function UserIcon(props: UserIconProps) {
+	size?: string;
+}) {
 	return (
-		<>
-			<span className="my-auto">
-				<Link
-					to="/users/$userId"
-					params={{ userId: props.userId }}
-					className="flex items-center no-underline"
-				>
-					<Avatar
-						name={props.userId}
-						colors={["#009688", "#b2dfdb"]}
-						variant="beam"
-						size={props.size ?? "2.5rem"}
-					/>
-					{props.label && (
-						<span className="pl-2 text-primary text-lg font-bold">
-							{props.label}
-						</span>
-					)}
-				</Link>
-			</span>
-		</>
+		<Avatar
+			name={userId}
+			colors={["#14b8a6", "#e5e5e5", "#737373"]}
+			variant="beam"
+			size={size}
+		/>
 	);
 }

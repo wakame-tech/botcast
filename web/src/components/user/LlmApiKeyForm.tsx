@@ -60,48 +60,64 @@ export function LlmApiKeyForm() {
 	};
 
 	return (
-		<form onSubmit={handleSubmit} className="flex flex-col gap-2 text-sm">
-			<span className="font-bold">LLM の API キー</span>
-			<span className="text-gray-500">
-				台本の生成に使う Anthropic の API
-				キー。費用はこのキーの持ち主に請求されます
-			</span>
-			{secret ? (
-				<span>
-					設定済み（末尾 <code>{secret.last4}</code>・更新{" "}
-					{new Date(secret.updated_at).toLocaleString()}
-					{secret.last_used_at &&
-						`・最終使用 ${new Date(secret.last_used_at).toLocaleString()}`}
-					）
+		<form onSubmit={handleSubmit} className="grid gap-3">
+			<div className="grid gap-1.5">
+				<span className="text-sm font-medium">Anthropic の API キー</span>
+				{secret ? (
+					<div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+						<span className="font-mono text-foreground/80">
+							…{secret.last4}
+						</span>
+						<span className="text-muted-foreground">
+							{new Date(secret.updated_at).toLocaleDateString()} に更新
+						</span>
+						{secret.last_used_at && (
+							<span className="text-muted-foreground">
+								{new Date(secret.last_used_at).toLocaleDateString()} に使用
+							</span>
+						)}
+						<Button
+							type="button"
+							variant="destructive"
+							size="sm"
+							className="ml-auto"
+							disabled={pending}
+							onClick={handleDelete}
+						>
+							削除
+						</Button>
+					</div>
+				) : (
+					<span className="text-sm text-warn">
+						未設定です。設定するまで台本の生成は失敗します。
+					</span>
+				)}
+				<span className="text-xs text-muted-foreground">
+					台本の生成に使います。費用はこのキーの持ち主に請求されます。キーはサーバーで暗号化して保存します。
 				</span>
-			) : (
-				<span className="text-yellow-700">
-					未設定です。設定するまで台本の生成は失敗します
-				</span>
-			)}
-			<Input
-				type="password"
-				autoComplete="off"
-				placeholder={secret ? "新しいキーで置き換える" : "sk-ant-..."}
-				value={value}
-				onChange={(e) => setValue(e.target.value)}
-			/>
-			<div className="flex items-center gap-2">
-				<Button type="submit" disabled={pending || !value.trim()}>
+			</div>
+			<div className="flex flex-wrap items-center gap-2">
+				<Input
+					type="password"
+					autoComplete="off"
+					name="anthropic_api_key"
+					aria-label="新しい API キー"
+					className="max-w-80"
+					placeholder={secret ? "新しいキーで置き換える" : "sk-ant-…"}
+					value={value}
+					onChange={(e) => setValue(e.target.value)}
+				/>
+				<Button
+					type="submit"
+					variant="outline"
+					disabled={pending || !value.trim()}
+				>
 					{secret ? "置き換える" : "保存"}
 				</Button>
-				{secret && (
-					<Button
-						type="button"
-						variant="destructive"
-						disabled={pending}
-						onClick={handleDelete}
-					>
-						削除
-					</Button>
-				)}
-				{message && <span className="text-gray-500">{message}</span>}
 			</div>
+			{message && (
+				<span className="text-sm text-muted-foreground">{message}</span>
+			)}
 		</form>
 	);
 }

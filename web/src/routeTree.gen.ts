@@ -14,6 +14,8 @@ import { createFileRoute } from '@tanstack/react-router'
 
 import { Route as rootRoute } from './routes/__root'
 import { Route as ScriptsIndexImport } from './routes/scripts/index'
+import { Route as UsersUserIdImport } from './routes/users/$userId'
+import { Route as PodcastsPodcastIdImport } from './routes/podcasts/$podcastId'
 
 // Create Virtual Routes
 
@@ -23,13 +25,14 @@ const VoicesIndexLazyImport = createFileRoute('/voices/')()
 const PodcastsIndexLazyImport = createFileRoute('/podcasts/')()
 const VoicesNewLazyImport = createFileRoute('/voices/new')()
 const VoicesVoiceIdLazyImport = createFileRoute('/voices/$voiceId')()
-const UsersUserIdLazyImport = createFileRoute('/users/$userId')()
 const ScriptsNewLazyImport = createFileRoute('/scripts/new')()
 const ScriptsScriptIdLazyImport = createFileRoute('/scripts/$scriptId')()
 const PodcastsNewLazyImport = createFileRoute('/podcasts/new')()
-const PodcastsPodcastIdLazyImport = createFileRoute('/podcasts/$podcastId')()
 const ScriptsScriptIdEditLazyImport = createFileRoute(
   '/scripts/$scriptId/edit',
+)()
+const PodcastsPodcastIdManageLazyImport = createFileRoute(
+  '/podcasts/$podcastId/manage',
 )()
 const PodcastsPodcastIdEditLazyImport = createFileRoute(
   '/podcasts/$podcastId/edit',
@@ -79,11 +82,6 @@ const VoicesVoiceIdLazyRoute = VoicesVoiceIdLazyImport.update({
   import('./routes/voices/$voiceId.lazy').then((d) => d.Route),
 )
 
-const UsersUserIdLazyRoute = UsersUserIdLazyImport.update({
-  path: '/users/$userId',
-  getParentRoute: () => rootRoute,
-} as any).lazy(() => import('./routes/users/$userId.lazy').then((d) => d.Route))
-
 const ScriptsNewLazyRoute = ScriptsNewLazyImport.update({
   path: '/scripts/new',
   getParentRoute: () => rootRoute,
@@ -101,7 +99,12 @@ const PodcastsNewLazyRoute = PodcastsNewLazyImport.update({
   getParentRoute: () => rootRoute,
 } as any).lazy(() => import('./routes/podcasts/new.lazy').then((d) => d.Route))
 
-const PodcastsPodcastIdLazyRoute = PodcastsPodcastIdLazyImport.update({
+const UsersUserIdRoute = UsersUserIdImport.update({
+  path: '/users/$userId',
+  getParentRoute: () => rootRoute,
+} as any).lazy(() => import('./routes/users/$userId.lazy').then((d) => d.Route))
+
+const PodcastsPodcastIdRoute = PodcastsPodcastIdImport.update({
   path: '/podcasts/$podcastId',
   getParentRoute: () => rootRoute,
 } as any).lazy(() =>
@@ -114,6 +117,14 @@ const ScriptsScriptIdEditLazyRoute = ScriptsScriptIdEditLazyImport.update({
 } as any).lazy(() =>
   import('./routes/scripts/$scriptId_/edit.lazy').then((d) => d.Route),
 )
+
+const PodcastsPodcastIdManageLazyRoute =
+  PodcastsPodcastIdManageLazyImport.update({
+    path: '/podcasts/$podcastId/manage',
+    getParentRoute: () => rootRoute,
+  } as any).lazy(() =>
+    import('./routes/podcasts/$podcastId_/manage.lazy').then((d) => d.Route),
+  )
 
 const PodcastsPodcastIdEditLazyRoute = PodcastsPodcastIdEditLazyImport.update({
   path: '/podcasts/$podcastId/edit',
@@ -154,7 +165,14 @@ declare module '@tanstack/react-router' {
       id: '/podcasts/$podcastId'
       path: '/podcasts/$podcastId'
       fullPath: '/podcasts/$podcastId'
-      preLoaderRoute: typeof PodcastsPodcastIdLazyImport
+      preLoaderRoute: typeof PodcastsPodcastIdImport
+      parentRoute: typeof rootRoute
+    }
+    '/users/$userId': {
+      id: '/users/$userId'
+      path: '/users/$userId'
+      fullPath: '/users/$userId'
+      preLoaderRoute: typeof UsersUserIdImport
       parentRoute: typeof rootRoute
     }
     '/podcasts/new': {
@@ -176,13 +194,6 @@ declare module '@tanstack/react-router' {
       path: '/scripts/new'
       fullPath: '/scripts/new'
       preLoaderRoute: typeof ScriptsNewLazyImport
-      parentRoute: typeof rootRoute
-    }
-    '/users/$userId': {
-      id: '/users/$userId'
-      path: '/users/$userId'
-      fullPath: '/users/$userId'
-      preLoaderRoute: typeof UsersUserIdLazyImport
       parentRoute: typeof rootRoute
     }
     '/voices/$voiceId': {
@@ -227,6 +238,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PodcastsPodcastIdEditLazyImport
       parentRoute: typeof rootRoute
     }
+    '/podcasts/$podcastId/manage': {
+      id: '/podcasts/$podcastId/manage'
+      path: '/podcasts/$podcastId/manage'
+      fullPath: '/podcasts/$podcastId/manage'
+      preLoaderRoute: typeof PodcastsPodcastIdManageLazyImport
+      parentRoute: typeof rootRoute
+    }
     '/scripts/$scriptId/edit': {
       id: '/scripts/$scriptId/edit'
       path: '/scripts/$scriptId/edit'
@@ -249,17 +267,18 @@ declare module '@tanstack/react-router' {
 export const routeTree = rootRoute.addChildren({
   IndexLazyRoute,
   SigninLazyRoute,
-  PodcastsPodcastIdLazyRoute,
+  PodcastsPodcastIdRoute,
+  UsersUserIdRoute,
   PodcastsNewLazyRoute,
   ScriptsScriptIdLazyRoute,
   ScriptsNewLazyRoute,
-  UsersUserIdLazyRoute,
   VoicesVoiceIdLazyRoute,
   VoicesNewLazyRoute,
   ScriptsIndexRoute,
   PodcastsIndexLazyRoute,
   VoicesIndexLazyRoute,
   PodcastsPodcastIdEditLazyRoute,
+  PodcastsPodcastIdManageLazyRoute,
   ScriptsScriptIdEditLazyRoute,
   PodcastsPodcastIdEpisodesEpisodeIdLazyRoute,
 })
@@ -275,16 +294,17 @@ export const routeTree = rootRoute.addChildren({
         "/",
         "/signin",
         "/podcasts/$podcastId",
+        "/users/$userId",
         "/podcasts/new",
         "/scripts/$scriptId",
         "/scripts/new",
-        "/users/$userId",
         "/voices/$voiceId",
         "/voices/new",
         "/scripts/",
         "/podcasts/",
         "/voices/",
         "/podcasts/$podcastId/edit",
+        "/podcasts/$podcastId/manage",
         "/scripts/$scriptId/edit",
         "/podcasts/$podcastId/episodes/$episodeId"
       ]
@@ -296,7 +316,10 @@ export const routeTree = rootRoute.addChildren({
       "filePath": "signin.lazy.tsx"
     },
     "/podcasts/$podcastId": {
-      "filePath": "podcasts/$podcastId.lazy.tsx"
+      "filePath": "podcasts/$podcastId.tsx"
+    },
+    "/users/$userId": {
+      "filePath": "users/$userId.tsx"
     },
     "/podcasts/new": {
       "filePath": "podcasts/new.lazy.tsx"
@@ -306,9 +329,6 @@ export const routeTree = rootRoute.addChildren({
     },
     "/scripts/new": {
       "filePath": "scripts/new.lazy.tsx"
-    },
-    "/users/$userId": {
-      "filePath": "users/$userId.lazy.tsx"
     },
     "/voices/$voiceId": {
       "filePath": "voices/$voiceId.lazy.tsx"
@@ -327,6 +347,9 @@ export const routeTree = rootRoute.addChildren({
     },
     "/podcasts/$podcastId/edit": {
       "filePath": "podcasts/$podcastId_/edit.lazy.tsx"
+    },
+    "/podcasts/$podcastId/manage": {
+      "filePath": "podcasts/$podcastId_/manage.lazy.tsx"
     },
     "/scripts/$scriptId/edit": {
       "filePath": "scripts/$scriptId_/edit.lazy.tsx"

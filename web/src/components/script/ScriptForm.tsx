@@ -1,12 +1,5 @@
 import { Button } from "@/components/ui/button";
-import {
-	Form,
-	FormControl,
-	FormField,
-	FormItem,
-	FormLabel,
-	FormMessage,
-} from "@/components/ui/form";
+import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ScriptInputSchema } from "@/lib/api_client";
@@ -44,18 +37,29 @@ export function toScriptData(values: ScriptFormValues) {
 }
 
 interface ScriptFormProps {
+	/** `<form>` の id (外のボタンから `form="..."` で送信するとき) */
+	id?: string;
 	disabled?: boolean;
 	values?: ScriptFormValues;
+	/** 送信ボタンを出さない (画面の見出しの横に置くとき) */
+	hideSubmit?: boolean;
+	submitLabel?: string;
 	onSubmit: (values: ScriptFormValues) => void;
 }
 
+const codeClassName = "bg-muted font-mono text-[13px] leading-6";
+
 export function ScriptForm(props: ScriptFormProps) {
-	const form = useForm<ScriptFormValues>({
+	const {
+		register,
+		handleSubmit,
+		formState: { errors },
+	} = useForm<ScriptFormValues>({
 		resolver: zodResolver(ScriptFormSchema),
 		defaultValues:
 			props.values ??
 			({
-				title: "NewScript",
+				title: "",
 				description: "",
 				template: "",
 				arguments: "{}",
@@ -63,73 +67,55 @@ export function ScriptForm(props: ScriptFormProps) {
 	});
 
 	return (
-		<Form {...form}>
-			<form onSubmit={form.handleSubmit(props.onSubmit)} className="space-y-8">
-				<FormField
-					control={form.control}
-					name="title"
-					render={({ field }) => (
-						<FormItem>
-							<FormLabel>タイトル</FormLabel>
-							<FormControl>
-								<Input placeholder="title" {...field} />
-							</FormControl>
-						</FormItem>
-					)}
+		<form
+			id={props.id}
+			onSubmit={handleSubmit(props.onSubmit)}
+			className="grid gap-6"
+		>
+			<Field label="タイトル" error={errors.title?.message}>
+				<Input
+					{...register("title")}
+					aria-invalid={errors.title ? true : undefined}
 				/>
+			</Field>
 
-				<FormField
-					control={form.control}
-					name="description"
-					render={({ field }) => (
-						<FormItem>
-							<FormLabel>説明</FormLabel>
-							<FormControl>
-								<Input
-									placeholder="description"
-									{...field}
-									value={field.value ?? undefined}
-								/>
-							</FormControl>
-						</FormItem>
-					)}
+			<Field label="説明" error={errors.description?.message}>
+				<Input
+					{...register("description")}
+					aria-invalid={errors.description ? true : undefined}
 				/>
+			</Field>
 
-				<FormField
-					control={form.control}
-					name="template"
-					render={({ field }) => (
-						<FormItem>
-							<FormLabel>スクリプト</FormLabel>
-							<FormControl>
-								<Textarea rows={10} placeholder="template" {...field} />
-							</FormControl>
-						</FormItem>
-					)}
+			<Field label="コード (Node.js)" error={errors.template?.message}>
+				<Textarea
+					{...register("template")}
+					spellCheck={false}
+					className={`${codeClassName} min-h-64`}
+					aria-invalid={errors.template ? true : undefined}
 				/>
+			</Field>
 
-				<FormField
-					control={form.control}
-					name="arguments"
-					render={({ field }) => (
-						<FormItem>
-							<FormLabel>引数 (JSON Schema)</FormLabel>
-							<FormControl>
-								<Textarea
-									rows={8}
-									className="font-mono"
-									placeholder='{"type":"object","properties":{}}'
-									{...field}
-								/>
-							</FormControl>
-							<FormMessage />
-						</FormItem>
-					)}
+			<Field
+				label="引数 (JSON Schema)"
+				hint="試し実行と番組の設定で、この形の入力欄が出ます"
+				error={errors.arguments?.message}
+			>
+				<Textarea
+					{...register("arguments")}
+					spellCheck={false}
+					placeholder='{"type":"object","properties":{}}'
+					className={`${codeClassName} min-h-24`}
+					aria-invalid={errors.arguments ? true : undefined}
 				/>
-				<Button disabled={props.disabled} type="submit">
-					{props.values ? "更新" : "作成"}
-				</Button>
-			</form>
-		</Form>
+			</Field>
+
+			{!props.hideSubmit && (
+				<div>
+					<Button disabled={props.disabled} type="submit">
+						{props.submitLabel ?? (props.values ? "保存" : "作る")}
+					</Button>
+				</div>
+			)}
+		</form>
 	);
 }

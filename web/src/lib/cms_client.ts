@@ -112,6 +112,8 @@ export interface Episode {
 	sections: Section[];
 	duration_sec?: number;
 	owner_id: string | null;
+	/** 作成日時 (公開日として出す) */
+	created_at: string | null;
 }
 
 export interface Script {
@@ -225,6 +227,7 @@ export function recordToEpisode(record: CmsRecord): Episode {
 		sections: (d.sections as Section[]) ?? [],
 		duration_sec: d.duration_sec as number | undefined,
 		owner_id: record.owner_id,
+		created_at: record.created_at,
 	};
 }
 

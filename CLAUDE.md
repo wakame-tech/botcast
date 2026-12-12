@@ -142,14 +142,14 @@ cd web && npm run check
 
 ## エピソードの定期生成（スクリプト・LLM）
 
-- お便りは CMS の `mails`（`episode_id` / `radio_name` / `body`。所有者は投稿者）。web のエピソード画面から投稿する
+- お便りは CMS の `mails`（`episode_id` / `radio_name` / `body`。所有者は投稿者）。web のプレイヤーの「お便り」から投稿する
 - 番組の `data.schedule = { cron, enabled, generator?, script_id?, arguments?, prompt?, sources? }`（cron は Quartz 7 フィールド・UTC）を worker の `ScheduleSync` が 60 秒ごとに kafru のスケジュールへ同期する。`generator` は `script`（既定。無い既存のレコードも script）か `llm`。script は `script_id`、llm は `prompt` が必須（スキーマの `anyOf`。足りない番組は同期しない）
 - `sources` は事前に取得する URL（10 個まで。`fetch_allowed_hosts` のホストだけ）。1 つでも取得に失敗したらジョブを失敗させる
-- スクリプトの `data.arguments` は引数の **JSON Schema**、その **値** は番組の `schedule.arguments`。web の定期実行設定でスキーマから生成したフォームで入力する
+- スクリプトの `data.arguments` は引数の **JSON Schema**、その **値** は番組の `schedule.arguments`。web の番組の編集画面でスキーマから生成したフォームで入力する
 - 発火すると `GenerateEpisode` ジョブが動く（`usecase/episode_generation.rs` の `EpisodeGenerator`）
   - script: `schedule.arguments`（無ければ `{}`）をスクリプトのスキーマで検証し（違反ならジョブ失敗）、スクリプト（Node.js）を CMS `/scripts` で実行する。スクリプトは `context = { podcast, previous_episode, mails, arguments, sources }`（`sources` は `[{ url, content_type, truncated, content }]`）を受け取り、`{ title?, sections }` を JSON で標準出力する
   - llm: 番組の持ち主のモデル・API キー（BYOK）で、`prompt`・取得した `sources`・配役（台本生成と同じプロンプト）を渡し、CMS の読み取りのツールと `fetch_url` を使わせて structured outputs で `{ title?, sections }` を受け取る。episodes のスキーマで検証してから番組の持ち主のエピソードを作る（失敗したらエピソードを作らない）。タイトルは LLM が書かなければ `第N回`。トークン数はジョブの `usage` に残す
   - どちらもエピソードを作れたら続けて音声を生成する
-- web の番組の編集画面の「定期実行」で作り方・指示・資料の URL を編集し、取得を許可されたホストを表示する
+- web の番組の編集画面（マイページ → 番組 → 編集）の「自動で生成する」以下で作り方・指示・資料の URL を編集し、取得を許可されたホストを表示する。作り方が足りない設定（script で script_id なし・llm で prompt なし）は保存しない
 - web のスクリプト詳細画面で、サンプルの context と入力した引数で試し実行できる
-- 手動実行は `generateEpisode` のジョブ（web の番組画面の「エピソードを生成」は `POST /jobs`。MCP のクライアントは本人のキーで CMS の MCP から `jobs` のレコードを作る）
+- 手動実行は `generateEpisode` のジョブ（web のマイページの番組の「エピソードを生成」・番組の管理画面の「自動の設定で生成」は `POST /jobs`。MCP のクライアントは本人のキーで CMS の MCP から `jobs` のレコードを作る）

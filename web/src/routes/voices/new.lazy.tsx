@@ -1,10 +1,12 @@
+import { PageTitle } from "@/components/ui/field";
 import {
 	VoiceForm,
 	type VoiceInput,
 	voiceInputToData,
 } from "@/components/voice/VoiceForm";
+import { useSession } from "@/hooks/useSession";
 import { $cms, CMS_TENANT, toRecordData } from "@/lib/cms_client";
-import { createLazyFileRoute, useNavigate } from "@tanstack/react-router";
+import { Link, createLazyFileRoute, useNavigate } from "@tanstack/react-router";
 
 export const Route = createLazyFileRoute("/voices/new")({
 	component: NewVoice,
@@ -12,6 +14,7 @@ export const Route = createLazyFileRoute("/voices/new")({
 
 export function NewVoice() {
 	const navigate = useNavigate();
+	const { userId } = useSession();
 	const newVoice = $cms.useMutation(
 		"post",
 		"/t/{tenantId}/records/{collectionId}",
@@ -27,12 +30,29 @@ export function NewVoice() {
 	};
 
 	return (
-		<>
-			<h1>新しい声</h1>
-			<p className="text-sm text-gray-500">
-				参照音声・試聴用の音声は作成後にアップロードできます。参照音声は、権利と本人の同意があるものだけにしてください。
+		<div className="mx-auto max-w-xl px-6 pt-16 pb-32">
+			<PageTitle
+				back={
+					userId && (
+						<Link
+							to="/users/$userId"
+							params={{ userId }}
+							search={{ tab: "voices" }}
+							className="hover:text-foreground"
+						>
+							マイページ
+						</Link>
+					)
+				}
+			>
+				声を作る
+			</PageTitle>
+			<p className="mt-2 text-sm text-muted-foreground">
+				参照音声、試聴用の音声、アイコンは作ったあとの画面でアップロードします。参照音声は権利と本人の同意がある音声だけにしてください。
 			</p>
-			<VoiceForm onSubmit={handleSubmit} />
-		</>
+			<div className="mt-8">
+				<VoiceForm onSubmit={handleSubmit} submitLabel="作る" />
+			</div>
+		</div>
 	);
 }

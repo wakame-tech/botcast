@@ -1,7 +1,8 @@
 import { Button } from "@/components/ui/button";
+import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { useVoiceFile } from "@/components/voice/VoiceAudio";
+import { UrlPlayButton, useVoiceFile } from "@/components/voice/VoiceAudio";
 import {
 	MAX_PREVIEW_TAKES,
 	MAX_PREVIEW_TEXT_CHARS,
@@ -136,110 +137,145 @@ export function VoicePreview({ voiceId, onSetSeed }: VoicePreviewProps) {
 
 	const generating = progress !== undefined;
 	const chars = [...text].length;
+	const takeCount = Math.min(
+		Math.max(Number(count) || 1, 1),
+		MAX_PREVIEW_TAKES,
+	);
 
 	return (
-		<section className="flex flex-col gap-2 py-4">
-			<h2 className="font-bold">試聴を作る</h2>
-			<p className="text-sm text-gray-500">
-				この声の設定 (エンジン・caption・params)
+		<section className="border-t border-border pt-8">
+			<h2 className="text-base font-semibold">試聴を作る</h2>
+			<p className="mt-1 text-sm text-muted-foreground">
+				この声の設定 (エンジン、caption、params)
 				で同じ文を何回か読ませ、テイクごとに seed
-				を変えます。気に入ったテイクを参照音声にすると、以後はその声を複製して読むので声が安定します
-				(参照音声があると caption
-				は使いません)。参照音声にするなら長いほうがよく、20〜30
+				を変えます。よいテイクを参照音声にすると、以後はその声を複製して読むので声が安定します
+				(参照音声があると caption は使いません)。参照音声にするなら 20〜30
 				秒ほど読める数文がおすすめです。
 			</p>
-			<label className="text-sm" htmlFor="voice-preview-text">
-				本文 ({chars}/{MAX_PREVIEW_TEXT_CHARS}{" "}
-				文字。絵文字は声が変わることがあるので避ける)
-			</label>
-			<Textarea
-				id="voice-preview-text"
-				rows={4}
-				value={text}
-				maxLength={MAX_PREVIEW_TEXT_CHARS}
-				onChange={(e) => setText(e.target.value)}
-				disabled={generating}
-			/>
-			<div className="flex gap-2 items-end">
-				<div>
-					<label className="text-sm" htmlFor="voice-preview-count">
-						テイク数 (1〜{MAX_PREVIEW_TAKES})
-					</label>
-					<Input
-						id="voice-preview-count"
-						type="number"
-						min={1}
-						max={MAX_PREVIEW_TAKES}
-						step={1}
-						value={count}
-						onChange={(e) => setCount(e.target.value)}
+			<div className="mt-6 grid gap-6">
+				<Field
+					label="本文"
+					htmlFor="voice-preview-text"
+					hint={
+						<>
+							<span className="tabular-nums">
+								{chars}/{MAX_PREVIEW_TEXT_CHARS} 文字
+							</span>
+							。絵文字は声が変わることがあるので避ける
+						</>
+					}
+					error={
+						chars > MAX_PREVIEW_TEXT_CHARS ? "本文が長すぎます" : undefined
+					}
+				>
+					<Textarea
+						id="voice-preview-text"
+						rows={4}
+						value={text}
+						maxLength={MAX_PREVIEW_TEXT_CHARS}
+						onChange={(e) => setText(e.target.value)}
 						disabled={generating}
 					/>
-				</div>
-				<Button
-					type="button"
-					disabled={generating || chars > MAX_PREVIEW_TEXT_CHARS}
-					onClick={() => {
-						generate();
-					}}
-				>
-					試聴を作る
-				</Button>
-				{generating && (
+				</Field>
+				<div className="flex flex-wrap items-end gap-3">
+					<Field
+						label={`テイク数 (1〜${MAX_PREVIEW_TAKES})`}
+						htmlFor="voice-preview-count"
+						className="w-28"
+					>
+						<Input
+							id="voice-preview-count"
+							className="tabular-nums"
+							type="number"
+							min={1}
+							max={MAX_PREVIEW_TAKES}
+							step={1}
+							value={count}
+							onChange={(e) => setCount(e.target.value)}
+							disabled={generating}
+						/>
+					</Field>
 					<Button
 						type="button"
 						variant="outline"
-						onClick={() => abort.current?.abort()}
+						disabled={generating || chars > MAX_PREVIEW_TEXT_CHARS}
+						onClick={() => {
+							generate();
+						}}
 					>
-						中止
+						{takeCount} テイク作る
 					</Button>
-				)}
+					{generating && (
+						<Button
+							type="button"
+							variant="ghost"
+							onClick={() => abort.current?.abort()}
+						>
+							中止
+						</Button>
+					)}
+				</div>
 			</div>
-			{progress && (
-				<p className="text-sm text-gray-500" aria-live="polite">
-					テイク {progress.done + 1}/{progress.total} を生成中... (1 テイクに
-					10〜20 秒ほどかかります)
-				</p>
-			)}
-			{takes.length > 0 && (
-				<ol className="flex flex-col gap-2">
-					{takes.map((take, i) => (
+			{(takes.length > 0 || progress) && (
+				<ol className="mt-6 divide-y divide-border border-y border-border text-sm">
+					{takes.map((take) => (
 						<li
 							key={take.seed}
-							className="flex flex-wrap gap-2 items-center border rounded p-2"
+							className="flex flex-wrap items-center gap-3 py-3"
 						>
-							<span className="text-sm">
-								テイク {i + 1} (seed {take.seed}・
-								{(take.elapsedMs / 1000).toFixed(1)} 秒で生成)
+							<UrlPlayButton
+								url={take.url}
+								label={`seed ${take.seed} を再生`}
+							/>
+							<span className="flex min-w-0 flex-1 items-baseline gap-3">
+								<span className="tabular-nums">seed {take.seed}</span>
+								<span className="text-xs tabular-nums text-muted-foreground">
+									{(take.elapsedMs / 1000).toFixed(1)} 秒で生成
+								</span>
+								{busySeed === take.seed && (
+									<span className="text-xs text-muted-foreground">保存中</span>
+								)}
 							</span>
-							{/* biome-ignore lint/a11y/useMediaCaption: 試聴の音声に字幕は無い */}
-							<audio controls src={take.url} />
 							<Button
 								type="button"
+								variant="ghost"
 								size="sm"
 								disabled={busySeed !== undefined}
 								onClick={() => applyTake(take, "ref_audio")}
 							>
-								この声を参照音声にする
+								参照音声にする
 							</Button>
 							<Button
 								type="button"
+								variant="ghost"
 								size="sm"
-								variant="outline"
 								disabled={busySeed !== undefined}
 								onClick={() => applyTake(take, "sample")}
 							>
-								試聴用の音声にする
+								試聴用にする
 							</Button>
-							{busySeed === take.seed && (
-								<span className="text-sm text-gray-500">保存中...</span>
-							)}
 						</li>
 					))}
+					{progress && (
+						<li
+							className="flex items-center gap-3 py-3 text-muted-foreground"
+							aria-live="polite"
+						>
+							<span className="flex h-9 w-9 shrink-0 items-center justify-center">
+								<span className="h-4 w-4 animate-spin rounded-full border-2 border-border border-t-brand" />
+							</span>
+							<span className="flex-1">
+								<span className="tabular-nums">
+									{progress.done + 1}/{progress.total}
+								</span>{" "}
+								テイク目を作っています (1 テイクに 10〜20 秒ほど)
+							</span>
+						</li>
+					)}
 				</ol>
 			)}
-			{message && <p className="text-sm text-green-700">{message}</p>}
-			{error && <p className="text-sm text-red-500">{error}</p>}
+			{message && <p className="mt-3 text-sm text-brand-ink">{message}</p>}
+			{error && <p className="mt-3 text-sm text-destructive">{error}</p>}
 		</section>
 	);
 }
