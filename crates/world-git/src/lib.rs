@@ -410,20 +410,25 @@ mod tests {
     async fn token_goes_through_env_not_argv() {
         let tmp = tempfile::tempdir().unwrap();
         let log = tmp.path().join("log");
+        let src = tmp.path().join("fake-git.sh");
         let fake = tmp.path().join("fake-git");
         std::fs::write(
-            &fake,
+            &src,
             format!(
                 "#!/bin/sh\necho \"ARGS $*\" >> {log}\necho \"HDR $GIT_CONFIG_KEY_0=$GIT_CONFIG_VALUE_0\" >> {log}\nexit 1\n",
                 log = log.display()
             ),
         )
         .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        // 実行するファイルはこのプロセスで書き込み用に開かない。開いている間に並行するテストが fork すると、
+        // 子が記述子を握ったままになり、exec が ETXTBSY（Text file busy）で失敗することがある
+        let status = std::process::Command::new("install")
+            .args(["-m", "755"])
+            .arg(&src)
+            .arg(&fake)
+            .status()
+            .unwrap();
+        assert!(status.success());
         let mut remotes = LocalRemotes::new(tmp.path());
         remotes.bearer = Some("SECRET-TOKEN".to_string());
         let s = GitWorldStore::new(remotes).with_git(fake.display().to_string());
