@@ -5,6 +5,7 @@ export const MY_PAGE_TABS = [
 	"podcasts",
 	"scripts",
 	"voices",
+	"skills",
 	"jobs",
 	"settings",
 ] as const;

@@ -9,7 +9,8 @@ use super::episode_generation::MAX_SOURCES;
 use super::llm_models::{LLM_MODELS, USER_SETTINGS};
 use super::safe_fetch::FETCH_ALLOWED_HOSTS;
 use super::skills::{
-    GITHUB_REF_PATTERN, GITHUB_REPO_PATTERN, MAX_SKILLS, MAX_SKILL_SOURCES, SKILLS_PATH_PATTERN,
+    GITHUB_REF_PATTERN, GITHUB_REPO_PATTERN, MAX_FILE_BYTES, MAX_SKILLS, MAX_SKILL_SOURCES,
+    SKILLS_COLLECTION, SKILLS_PATH_PATTERN,
 };
 use serde_json::{json, Value};
 
@@ -34,6 +35,31 @@ fn llm_models_access() -> Value {
 /// ユーザーの設定: 本人（とサービス）だけが読み書きする
 fn user_settings_access() -> Value {
     json!({ "read": "owner", "write": "owner" })
+}
+
+/// 持ち主の skill: 番組の方針などを書くので、読めるのも持ち主（とサービス）だけ
+fn skills_access() -> Value {
+    json!({ "read": "owner", "write": "owner" })
+}
+
+/// 持ち主が書く skill（台本生成の LLM の手引き。番組の `skills` の `{ source: "cms", skill_id }` で使う）。
+/// 名前・説明は Agent Skills の SKILL.md の frontmatter と同じ決まり（説明は 1 行でシステムプロンプトに入る）
+pub(crate) fn skills_schema_for_collection() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "name": { "type": "string", "pattern": "^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$" },
+            "description": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024,
+                "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+            },
+            "body": { "type": "string", "maxLength": MAX_FILE_BYTES }
+        },
+        "required": ["name", "description", "body"],
+        "additionalProperties": false
+    })
 }
 
 /// 世界: 裏設定を含むので、読めるのも持ち主（とサービス）だけ
@@ -225,7 +251,8 @@ fn skills_schema() -> Value {
         "items": {
             "type": "object",
             "properties": {
-                "source": { "enum": ["builtin", "github"] },
+                "source": { "enum": ["builtin", "github", "cms"] },
+                "skill_id": { "type": "string", "pattern": "^[A-Za-z0-9_:-]{1,64}$" },
                 "repo": { "type": "string", "pattern": GITHUB_REPO_PATTERN },
                 "ref": { "type": "string", "pattern": GITHUB_REF_PATTERN },
                 "path": { "type": "string", "pattern": SKILLS_PATH_PATTERN },
@@ -246,12 +273,24 @@ fn skills_schema() -> Value {
                         { "required": ["ref"] },
                         { "required": ["path"] },
                         { "required": ["include"] },
-                        { "required": ["always"] }
+                        { "required": ["always"] },
+                        { "required": ["skill_id"] }
                     ] }
                 },
                 {
                     "properties": { "source": { "const": "github" } },
-                    "required": ["repo"]
+                    "required": ["repo"],
+                    "not": { "required": ["skill_id"] }
+                },
+                {
+                    "properties": { "source": { "const": "cms" } },
+                    "required": ["skill_id"],
+                    "not": { "anyOf": [
+                        { "required": ["repo"] },
+                        { "required": ["ref"] },
+                        { "required": ["path"] },
+                        { "required": ["include"] }
+                    ] }
                 }
             ],
             "additionalProperties": false
@@ -452,6 +491,12 @@ pub(crate) async fn seed(cms: &CmsClient) -> anyhow::Result<()> {
         .await?;
     cms.ensure_collection("mails", mails_schema(&episodes), access())
         .await?;
+    cms.ensure_collection(
+        SKILLS_COLLECTION,
+        skills_schema_for_collection(),
+        skills_access(),
+    )
+    .await?;
     cms.ensure_collection(JOBS, jobs_schema(), jobs_access())
         .await?;
     let llm_models = cms
@@ -848,6 +893,9 @@ mod tests {
             { "source": "builtin" },
             { "source": "github", "repo": "o/skills", "ref": "v1.0", "path": "skills/botcast", "include": ["talk"], "always": true }
         ])));
+        assert!(ok(
+            json!([{ "source": "cms", "skill_id": "abc123", "always": true }])
+        ));
         for bad in [
             json!({ "source": "builtin" }),
             json!([{ "source": "github" }]),
@@ -856,10 +904,34 @@ mod tests {
             json!([{ "source": "github", "repo": "o/skills", "path": "/etc" }]),
             json!([{ "source": "builtin", "always": true }]),
             json!([{ "source": "inline", "items": ["x"] }]),
+            json!([{ "source": "cms" }]),
+            json!([{ "source": "cms", "skill_id": "a/b" }]),
+            json!([{ "source": "cms", "skill_id": "a", "repo": "o/r" }]),
             json!(vec![json!({ "source": "builtin" }); MAX_SKILL_SOURCES + 1]),
         ] {
             assert!(!ok(bad.clone()), "{bad}");
         }
+    }
+    #[test]
+    fn skills_collection_is_private_and_matches_skill_md_rules() {
+        assert_eq!(
+            skills_access(),
+            json!({ "read": "owner", "write": "owner" })
+        );
+        let s = skills_schema_for_collection();
+        let ok = |d: Value| valid(&s, d);
+        assert!(ok(
+            json!({ "name": "my-tone", "description": "番組の口調", "body": "敬語" })
+        ));
+        assert!(!ok(
+            json!({ "name": "My Tone", "description": "x", "body": "" })
+        ));
+        assert!(!ok(json!({ "name": "-a", "description": "x", "body": "" })));
+        assert!(!ok(
+            json!({ "name": "a", "description": "a\nb", "body": "" })
+        ));
+        assert!(!ok(json!({ "name": "a", "description": "", "body": "" })));
+        assert!(!ok(json!({ "name": "a", "description": "x" })));
     }
 
     #[test]
