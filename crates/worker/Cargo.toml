@@ -9,9 +9,6 @@ cms-client = { path = "../cms-client" }
 audio_generator = { path = "../audio_generator" }
 agent-kit = { path = "../agent-kit" }
 anyhow = "1.0.86"
-axum = "0.7.5"
-tower = "0.5.1"
-tower-http = { version = "=0.6.2", features = ["trace", "cors"] }
 reqwest = { version = "0.12.7", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -44,4 +41,6 @@ hex = "0.4.3"
 url = "2"
 
 [dev-dependencies]
+# テストでフェイクの HTTP サーバーを立てる
+axum = "0.7.5"
 agent-kit = { path = "../agent-kit", features = ["testing"] }

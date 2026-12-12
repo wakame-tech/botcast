@@ -14,7 +14,7 @@
 //! ハンドラーは実行の前に、対象（エピソードの番組・番組・声）の持ち主がジョブの持ち主と同じことを確かめる
 //! （LLM・TTS は持ち主の API キー・声で使うので、他人の番組・声のジョブを実行しない）。
 
-use super::cms_client::{CmsClient, ListQuery};
+use super::cms_client::CmsClient;
 use super::collections::{JOBS, JOB_OUTPUTS};
 use super::task_service::Args;
 use super::voice_preview::{is_valid_record_id, PreviewRequest, PreviewVoiceStore, VoicePreviewer};
@@ -27,7 +27,7 @@ use async_trait::async_trait;
 use audio_generator::registry::TtsRegistry;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -62,71 +62,11 @@ pub(crate) enum PreviewArgs {
     },
 }
 
-/// クライアントが送った引数（`type` で種類を表す）から、積むジョブを作る。種類に応じて queue を決める
-pub(crate) fn new_job(args: &Value, traceparent: Option<String>) -> Result<JobData, String> {
-    if args["type"].as_str() == Some(PREVIEW_VOICE) {
-        let preview: PreviewArgs =
-            serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
-        let PreviewArgs::PreviewVoice { voice_id, .. } = &preview;
-        if !is_valid_record_id(voice_id) {
-            return Err(format!("{voice_id:?} is not a valid voice id"));
-        }
-        let args = serde_json::to_value(&preview).map_err(|e| e.to_string())?;
-        return Ok(JobData::queued(args, INTERACTIVE_QUEUE, traceparent));
-    }
-    let args: Args = serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
-    let args = serde_json::to_value(&args).map_err(|e| e.to_string())?;
-    Ok(JobData::queued(args, DEFAULT_QUEUE, traceparent))
-}
-
-/// `GET /jobs` の 1 件（web の `JobInfo`）
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct JobInfo {
-    pub id: String,
-    /// ジョブの種類（`generateAudio` など）
-    pub name: String,
-    pub status: JobStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub created_at: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub finished_at: Option<String>,
-    /// Jaeger の `/trace/{traceId}` で開ける
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trace_id: Option<String>,
-    /// LLM のトークン数の合計（ユーザーが自分の費用を把握するため）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub usage: Option<Usage>,
-    /// ハンドラーが返した結果（試聴なら各テイクの seed と、wav を置いたフィールド）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub result: Option<Value>,
-}
-
-impl From<&JobRecord> for JobInfo {
-    fn from(job: &JobRecord) -> Self {
-        Self {
-            id: job.id.clone(),
-            name: job.data.kind().to_string(),
-            status: job.data.status,
-            error: job.data.error.clone(),
-            created_at: job.created_at.clone(),
-            finished_at: job.data.finished_at.clone(),
-            trace_id: job.data.trace_id(),
-            usage: job.data.usage,
-            result: job.data.result.clone(),
-        }
-    }
-}
-
-/// ジョブを作る・持ち主のジョブを読む窓口（`POST /jobs`・`GET /jobs`・定期実行）。テストで差し替える
+/// ジョブを作る窓口（定期実行）。テストで差し替える
 #[async_trait]
 pub(crate) trait JobInbox: Send + Sync {
     /// `owner` のジョブとして作り、ID を返す
     async fn enqueue(&self, owner: &str, data: &JobData) -> anyhow::Result<String>;
-    /// `owner` のジョブを新しい順に 100 件
-    async fn jobs_of(&self, owner: &str) -> anyhow::Result<Vec<JobRecord>>;
 }
 
 #[async_trait]
@@ -134,22 +74,6 @@ impl JobInbox for CmsClient {
     async fn enqueue(&self, owner: &str, data: &JobData) -> anyhow::Result<String> {
         self.create_record_as(JOBS, data.to_value(), Some(owner))
             .await
-    }
-
-    async fn jobs_of(&self, owner: &str) -> anyhow::Result<Vec<JobRecord>> {
-        let records = self
-            .list_records_as(
-                JOBS,
-                &ListQuery {
-                    sort: Some("created_at".to_string()),
-                    order_desc: true,
-                    limit: Some(100),
-                    ..Default::default()
-                },
-                Some(owner),
-            )
-            .await?;
-        Ok(records.iter().filter_map(JobRecord::from_record).collect())
     }
 }
 
@@ -490,7 +414,7 @@ mod tests {
         }
     }
 
-    fn job(owner: &str, args: Value) -> JobRecord {
+    fn job(owner: &str, args: serde_json::Value) -> JobRecord {
         JobRecord {
             id: "j1".to_string(),
             owner_id: Some(owner.to_string()),
@@ -564,36 +488,6 @@ mod tests {
             .unwrap_err();
         assert_eq!(err, "generating script: boom");
         assert_eq!(out.usage.unwrap().input_tokens, 10);
-    }
-
-    #[test]
-    fn new_job_puts_previews_on_the_interactive_queue() {
-        let preview = new_job(
-            &json!({ "type": "previewVoice", "voiceId": "v1", "count": 2 }),
-            None,
-        )
-        .unwrap();
-        assert_eq!(preview.queue, INTERACTIVE_QUEUE);
-        assert_eq!(
-            preview.args,
-            json!({ "type": "previewVoice", "voiceId": "v1", "count": 2 })
-        );
-        let task = new_job(
-            &json!({ "type": "generateEpisode", "podcastId": "p1" }),
-            None,
-        )
-        .unwrap();
-        assert_eq!(task.queue, DEFAULT_QUEUE);
-        assert_eq!(task.status, JobStatus::Queued);
-
-        for bad in [
-            json!({ "type": "previewVoice", "voiceId": "../x" }),
-            json!({ "type": "previewVoice", "voiceId": "v1", "extra": 1 }),
-            json!({ "type": "dropTables" }),
-            json!({ "type": "generateAudio" }),
-        ] {
-            assert!(new_job(&bad, None).is_err(), "{bad}");
-        }
     }
 
     #[derive(Default)]
@@ -695,7 +589,11 @@ mod tests {
         let id = cms
             .enqueue(
                 &owner,
-                &new_job(&json!({ "type": "previewVoice", "voiceId": "v1" }), None).unwrap(),
+                &JobData::queued(
+                    json!({ "type": "previewVoice", "voiceId": "v1" }),
+                    INTERACTIVE_QUEUE,
+                    None,
+                ),
             )
             .await
             .unwrap();
@@ -758,9 +656,6 @@ mod tests {
             done.data.result.as_ref().unwrap()["takes"][0]["field"],
             "output_0"
         );
-
-        let mine = cms.jobs_of(&owner).await.unwrap();
-        assert!(mine.iter().any(|j| j.id == id));
 
         let later = chrono::Utc::now() + chrono::Duration::hours(1);
         assert!(runner.purge_finished(later).await.unwrap() >= 1);

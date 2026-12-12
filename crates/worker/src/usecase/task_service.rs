@@ -58,7 +58,7 @@ impl Args {
 ///
 /// # タスクフロー
 ///
-/// ジョブは web の `POST /jobs`、または CMS の API・MCP で `jobs` のレコードを作って積む。
+/// ジョブは web、または CMS の API・MCP で `jobs` のレコードを作って積む。
 /// 音声生成 (`GenerateAudio`) の流れは [`EpisodeService`] を参照。
 ///
 /// ## 台本生成 (`GenerateScript`)

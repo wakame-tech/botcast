@@ -29,15 +29,15 @@ C4Container
   System_Ext(tts, "TTS エンジン", "VOICEVOX・AivisSpeech・Irodori-TTS-Server など")
 
   System_Boundary(b, "botcast") {
-    Container(web, "web", "React + TanStack Router", "nginx で配信し /api を worker へ中継")
-    Container(worker, "worker", "Rust/Axum", "CMS の jobs を取って実行・定期実行同期・web 向けの /jobs と試聴")
+    Container(web, "web", "React + TanStack Router", "nginx で配信。worker は呼ばない")
+    Container(worker, "worker", "Rust", "CMS の jobs を取って実行・定期実行同期（HTTP は持たない）")
     Container(mcp, "botcast-cms MCP", "Node.js", "worker の子プロセス")
     ContainerDb(kafru, "kafru DB", "SurrealDB", "定期実行の cron")
   }
 
   Rel(user, web, "使う")
   Rel(web, cms, "CRUD", "JWT")
-  Rel(web, worker, "POST /jobs（CMS の jobs に作る）", "JWT")
+  Rel(web, cms, "jobs を作る・読む（試聴を含む）", "JWT")
   Rel(worker, cms, "jobs を読んで取る・結果を書く・保存・スクリプト実行", "X-Api-Key")
   Rel(worker, mcp, "ツール呼び出し", "stdio")
   Rel(mcp, cms, "CRUD", "X-Api-Key")
@@ -51,7 +51,6 @@ C4Container
 ```mermaid
 C4Component
   Container_Boundary(w, "worker") {
-    Component(api, "api", "Axum", "/jobs（CMS の jobs を作る・読む）, /voices/{id}/previews, /version")
     Component(runner, "JobRunner", "agent-kit", "queue（default / interactive）ごとに CMS の jobs を If-Match で取り、種類ごとのハンドラーで持ち主を確かめて実行・結果を書き戻す")
     Component(task, "TaskService", "", "ジョブの実行")
     Component(sync, "ScheduleSync", "", "番組の schedule を 60 秒ごとに kafru へ同期")

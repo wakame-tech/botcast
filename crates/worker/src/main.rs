@@ -1,6 +1,5 @@
 use std::sync::Arc;
 use worker::{
-    api::start_api,
     usecase::Provider,
     worker::{start_job_runner, start_schedule_sync, start_worker},
 };
@@ -24,6 +23,8 @@ async fn main() -> anyhow::Result<()> {
     let provider = Arc::new(Provider::new(&tts_config)?);
     start_job_runner(provider.clone());
     start_worker(provider.clone(), kafru_db.clone());
-    start_schedule_sync(provider.clone(), kafru_db);
-    start_api(provider).await
+    start_schedule_sync(provider, kafru_db);
+    // HTTP は持たない（ジョブは CMS の `jobs` から取る）。ランナーと定期実行はバックグラウンドで動き続ける
+    std::future::pending::<()>().await;
+    Ok(())
 }

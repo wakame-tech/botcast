@@ -1,10 +1,10 @@
-//! 声の試聴（`POST /voices/{voice_id}/previews`）。
+//! 声の試聴（試聴のジョブ `previewVoice` の中身。[`super::job_queue::PreviewVoiceHandler`]）。
 //!
-//! 声のエンジン・caption・params で同じ本文を何回か合成し（テイクごとに seed を変える）、音声を返す。
+//! 声のエンジン・caption・params で同じ本文を何回か合成し（テイクごとに seed を変える）。ジョブはテイクをジョブの出力（`output_*`）に上げる。
 //! web は聞き比べて選んだテイクを声の参照音声（`ref_audio`）・試聴用の音声（`sample`）にアップロードし、
-//! seed をそのテイクの seed にする。テイクはサーバーに保存しない。
+//! seed をそのテイクの seed にする。テイクは 1 時間ほどでジョブごと消える。
 //!
-//! - 呼べるのは声の持ち主だけ（`X-On-Behalf-Of` で呼び出し元として読み、`owner_id` も確かめる）
+//! - 使えるのは声の持ち主だけ（`X-On-Behalf-Of` でジョブの持ち主として読み、`owner_id` も確かめる）
 //! - テイクは順番に合成する。エンジンの同時実行数（`TTS_ENGINE_*_MAX_CONCURRENCY`）はジョブと共有する
 //! - 参照音声にするテイクは長いほうがよい（Irodori-TTS は 30 秒ほどの参照音声で安定する）ので、
 //!   既定の本文は数文にし、本文は [`MAX_PREVIEW_TEXT_CHARS`] 文字まで受け付ける
@@ -33,7 +33,7 @@ pub(crate) const MAX_PREVIEW_TAKES: u32 = 4;
 /// 1 回の呼び出し全体のタイムアウト（セルフホストの nginx の `proxy_read_timeout 300s` より短くする）
 pub(crate) const PREVIEW_TIMEOUT: Duration = Duration::from_secs(280);
 
-/// `POST /voices/{voice_id}/previews` の body
+/// 試聴の本文とテイク数（`previewVoice` の引数から作る）
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PreviewRequest {
