@@ -1,7 +1,7 @@
 //! kafru の定期実行（番組の `schedule`）が発火したときのハンドラー。
 //!
 //! ここでは実行せず、番組の持ち主のジョブを CMS の `jobs` に積むだけにする（`X-On-Behalf-Of`）。
-//! 実行は手動のジョブと同じく [`crate::usecase::job_queue::JobRunner`] が CMS から取って行うので、
+//! 実行は手動のジョブと同じく [`agent_kit::jobs::JobRunner`] が CMS から取って行うので、
 //! 状態・結果・トークン数はどちらも CMS の `jobs` に残る。
 
 use crate::trace_context;
@@ -94,8 +94,11 @@ pub(crate) async fn enqueue_scheduled(
         .await
         .map_err(|e| format!("{e:#}"))?
         .ok_or_else(|| format!("番組 {podcast_id} が無いか、持ち主がいません"))?;
-    let data = JobData::queued(&args, trace_context::traceparent(&tracing::Span::current()))
-        .map_err(|e| format!("{e:#}"))?;
+    let data = JobData::queued(
+        serde_json::to_value(&args).map_err(|e| e.to_string())?,
+        agent_kit::jobs::DEFAULT_QUEUE,
+        trace_context::traceparent(&tracing::Span::current()),
+    );
     inbox
         .enqueue(&owner, &data)
         .await

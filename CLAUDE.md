@@ -51,7 +51,7 @@ cd web && npm run check
 - MCP_SERVER_ARGS: botcast-cms MCP サーバーの起動引数（例: `../botcast-cms/mcp/build/index.js`）
 - KAFRU_DB_HOST / KAFRU_DB_PORT / KAFRU_DB_USERNAME / KAFRU_DB_PASSWORD / KAFRU_DB_NAMESPACE / KAFRU_DB_NAME: 定期実行の cron（kafru）の SurrealDB。ローカルは `just up` で 4030 番に起動
 - WORKER_ID: CMS の `jobs` を取るときに書く worker の名前（既定 `botcast-worker`。起動時に自分の `running` のジョブを `failed` にするのに使う）
-- WORKER_CONCURRENCY: 同時に実行するジョブの数（既定 2）
+- WORKER_CONCURRENCY: queue `default`（番組・エピソード）で同時に実行するジョブの数（既定 2）。queue `interactive`（試聴）は別枠で 1
 - VOICEVOX_ENDPOINT: VoiceVox エンジン URL（互換。`TTS_ENGINES` が無いときに `voicevox` だけのエンジンとして扱う。例: `docker run -p 50021:50021 voicevox/voicevox_engine:cpu-latest`）
 - TTS_ENGINES: 使う TTS エンジンの名前（カンマ区切り。例: `voicevox,irodori`）。無ければ `VOICEVOX_ENDPOINT` を読む。どちらも無ければ音声生成のジョブが失敗する
 - TTS_DEFAULT_ENGINE: 旧形式の台本の `speaker`（数字だけ = VOICEVOX のスタイル ID）に使うエンジン（既定: `TTS_ENGINES` の先頭）
@@ -63,13 +63,16 @@ cd web && npm run check
 
 ## ジョブ
 
-- ジョブは CMS の `jobs`（`args`（worker の `Args`。`type` が `generateAudio` / `generateScript` / `generateEpisode`）・`status`（`queued` / `running` / `succeeded` / `failed`）・`error`・`traceparent`・`trace_id`・`usage`・`worker_id`・`started_at`・`finished_at`。`read: owner` / `write: owner`）。スキーマは `collections.rs`
+- ジョブは CMS の `jobs`（`args`（`type` が `generateAudio` / `generateScript` / `generateEpisode` / `previewVoice`）・`queue`（`default` / `interactive`）・`status`（`queued` / `running` / `succeeded` / `failed`）・`error`・`result`・`traceparent`・`trace_id`・`usage`・`worker_id`・`started_at`・`finished_at`・`output_0`〜`output_3`（worker が上げるファイル）。`read: owner` / `write: owner`）。スキーマは `collections.rs`
+- ランナーは汎用の `agent-kit` の `jobs.rs`（queue ごとに枠を分け、種類（`args.type`）ごとのハンドラーを登録する。ハンドラーの `authorize` を実行の前に必ず呼ぶ。持ち主の無いジョブ・知らない種類は `failed`）。botcast の置き場（CMS）とハンドラーは `usecase/job_queue.rs`。積むときの queue は種類で決まる（`previewVoice` は `interactive`、ほかは `default`）
 - 積む: web の `POST /jobs`（呼び出し元のジョブとして CMS に作る）、または CMS の API・MCP で `status: queued` のレコードを作る。API・MCP は本人のユーザーに発行したキー（役割 `service` でない）か JWT で作る（役割 `service` のキーで代理なしに作ると持ち主が `service` になり、実行の前の持ち主の確認で `failed` になる）。定期実行は kafru の cron が発火したら、番組の持ち主のジョブを `X-On-Behalf-Of` で作る（`jobs/execute_task_job.rs`）。worker に MCP サーバーは無い
-- 実行: worker の `JobRunner`（`usecase/job_queue.rs`）が 3 秒ごとに CMS の `status = queued` を古い順に 20 件読み、`If-Match` で `running` にして取る（412 なら別の worker が取った）。同時実行数は `WORKER_CONCURRENCY`（既定 2）
+- 実行: queue ごとの `JobRunner` が 3 秒ごとに CMS の `status = queued` かつ自分の `queue` のジョブを古い順に 20 件読み、`If-Match` で `running` にして取る（412 なら別の worker が取った）。同時実行数は `default` が `WORKER_CONCURRENCY`（既定 2）、`interactive` が 1
+- 試聴のジョブ（`previewVoice`。`{ voiceId, text?, count? }`）: 声の持ち主がジョブの持ち主と同じことを確かめ、テイクごとの wav をジョブのレコードの `output_0` 〜 に上げ、`result` に `{ voiceId, engine, text, takes: [{ seed, field, contentType, elapsedMs }] }` を書く。`interactive` の終わったジョブは 1 時間で wav（ファイル）ごと消す（`JobRunner::with_retention`。10 分ごと）
+- ハンドラーが実行中に上げたファイル（`output_*`）は、終了時の書き戻しの前にレコードを読み直して残す（CMS の更新は `data` を丸ごと置き換えるため）
 - 実行の前に、対象（エピソードならその番組・番組）の `owner_id` がジョブの `owner_id` と同じことを確かめる。違う・対象が無い・`args` が解釈できなければ実行せず `failed`（LLM は番組の持ち主の API キーで呼ぶので、他人の番組のジョブを実行しない）。クライアントが書いた `usage` などの結果の項目は取るときに消す（形が違う項目は無いものとして読み、ジョブを読み飛ばさない）
 - 結果: `succeeded` / `failed`・`error`・`usage`（LLM のトークン数の合計。失敗したジョブの分も）・`trace_id`・`finished_at` を書き戻す。`GET /jobs` は呼び出し元のジョブを新しい順に 100 件
 - 起動時、自分（`WORKER_ID`、既定 `botcast-worker`）が `running` のまま残したジョブは `failed` にする（エピソードの生成は冪等でなく、やり直すと持ち主の API キーを二重に使うので、自動では再試行しない）
-- 実物の CMS への結合テスト: `CMS_URL=... CMS_TENANT=botcast API_KEY=... CMS_TEST_OWNER=user:xxxx cargo test -p worker -- --ignored jobs_against_cms`
+- 実物の CMS への結合テスト: `CMS_URL=... CMS_TENANT=... API_KEY=...（service） CMS_TEST_OWNER=user:xxxx cargo test -p worker -- --ignored jobs_against_cms`（コレクションを seed する。手元では SurrealDB（`memory`）と botcast-cms の api を立て、`api tenant create <id> --admin <uid> --service-key worker` で作ったテナントに当てる）
 
 ## トレース
 
@@ -99,7 +102,7 @@ cd web && npm run check
 - 使える声は番組の持ち主（podcast の `owner_id`）の声だけ。`voices` は `read: owner`。配役の別名に数字だけは使えない。参照音声は `audio/*` で 20MB（`MAX_FILE_SIZE`）まで
 - 参照音声が優先: OpenAI 互換のエンジンでは `ref_audio` があれば参照音声で声を複製する（`voice_id` が空でも `none` でもよく、サーバー側の声の名前は `voice_id`（`none` なら slug）。`audio_generator` の `tts/openai.rs`）。参照音声がある声には caption（声の `caption`・セリフの `style`）を送らない（参照音声と食い違うと声が不安定になる。Irodori-TTS v4.1 のモデルカード）。caption と seed は参照音声が無い声（`voice_id: none`）だけで使う
 - caption だけの声は行ごと・絵文字で声色が揺れる。web の声の画面（持ち主だけ）の「試聴を作る」で同じ本文を seed を変えて何テイクか作り、選んだテイクを「この声を参照音声にする」（`ref_audio` にアップロードし、声の `seed` をそのテイクの seed にする）か「試聴用の音声にする」（`sample`）。参照音声にするなら 20〜30 秒以上読める数文がよい
-- 試聴は worker の `POST /voices/{voice_id}/previews`（`{ text?（既定は数文。600 文字まで）, count?（1〜4。既定 3） }` → `{ voiceId, engine, text, takes: [{ seed, contentType: audio/wav, audioBase64, elapsedMs }] }`。`usecase/voice_preview.rs`）。`POST /jobs` と同じ CMS の JWT で、CMS の `GET /users/me` で呼び出し元を調べ、声を `X-On-Behalf-Of` で読んで `owner_id` も確かめる（他人の声は 404 / 403）。テイクは順番に合成し（エンジンの `MAX_CONCURRENCY` はジョブと共有）、保存しない。全体のタイムアウトは 280 秒（nginx の 300 秒より短く）で、web は 1 テイクずつ呼ぶ。エンジンが設定されていなければ 503。span `voice.preview` / `voice.preview.take` には声の ID・エンジン・テイク数・seed・時間・バイト数だけを入れ、音声は入れない
+- 試聴は worker の `POST /voices/{voice_id}/previews`（`{ text?（既定は数文。600 文字まで）, count?（1〜4。既定 3） }` → `{ voiceId, engine, text, takes: [{ seed, contentType: audio/wav, audioBase64, elapsedMs }] }`。`usecase/voice_preview.rs`）。`POST /jobs` と同じ CMS の JWT で、CMS の `GET /users/me` で呼び出し元を調べ、声を `X-On-Behalf-Of` で読んで `owner_id` も確かめる（他人の声は 404 / 403）。テイクは順番に合成し（エンジンの `MAX_CONCURRENCY` はジョブと共有）、保存しない（同じ処理を試聴のジョブ `previewVoice` でも行える。web はまだこの HTTP を使う）。全体のタイムアウトは 280 秒（nginx の 300 秒より短く）で、web は 1 テイクずつ呼ぶ。エンジンが設定されていなければ 503。span `voice.preview` / `voice.preview.take` には声の ID・エンジン・テイク数・seed・時間・バイト数だけを入れ、音声は入れない
 
 ## 音声ファイル
 

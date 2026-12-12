@@ -105,7 +105,7 @@ impl PreviewVoiceStore for CmsClient {
 }
 
 /// パスに入れるレコード ID として妥当か（英数字・`_`・`-`・`:`、64 文字まで）
-fn is_valid_record_id(id: &str) -> bool {
+pub(crate) fn is_valid_record_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && id

@@ -253,6 +253,85 @@ impl CmsClient {
             .collect()
     }
 
+    /// サービスとして、`filters`（`<field>:<op>:<value>`。AND）に合うレコードを `sort` の昇順に `limit` 件取得する
+    pub(crate) async fn list_records_where(
+        &self,
+        collection: &str,
+        filters: Vec<String>,
+        sort: &str,
+        limit: u32,
+    ) -> anyhow::Result<Vec<serde_json::Value>> {
+        let mut params = list_params(
+            self.tenant.clone(),
+            self.collection_id(collection).await?,
+            &ListQuery {
+                sort: Some(sort.to_string()),
+                limit: Some(limit),
+                ..Default::default()
+            },
+        );
+        params.filter = Some(filters);
+        let records = traced_cms_call(
+            "GET",
+            "/t/{tenantId}/records/{collectionId}",
+            record_api::record_api_list(&self.config, params),
+        )
+        .await?;
+        records
+            .into_iter()
+            .map(|r| Ok(serde_json::to_value(r)?))
+            .collect()
+    }
+
+    /// レコードを削除する（ファイルは消えないので、先に [`Self::delete_file`] で消す）
+    pub(crate) async fn delete_record(
+        &self,
+        collection: &str,
+        record_id: &str,
+    ) -> anyhow::Result<()> {
+        traced_cms_call(
+            "DELETE",
+            "/t/{tenantId}/records/{collectionId}/{recordId}",
+            record_api::record_api_delete(
+                &self.config,
+                record_api::RecordApiDeleteParams {
+                    tenant_id: self.tenant.clone(),
+                    collection_id: self.collection_id(collection).await?,
+                    record_id: record_id.to_string(),
+                    x_on_behalf_of: None,
+                    if_match: None,
+                },
+            ),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// レコードのフィールドに保存したファイルを削除する
+    pub(crate) async fn delete_file(
+        &self,
+        collection: &str,
+        record_id: &str,
+        field: &str,
+    ) -> anyhow::Result<()> {
+        traced_cms_call(
+            "DELETE",
+            "/t/{tenantId}/records/{collectionId}/{recordId}/images/{fieldName}",
+            record_api::record_api_delete_image(
+                &self.config,
+                record_api::RecordApiDeleteImageParams {
+                    tenant_id: self.tenant.clone(),
+                    collection_id: self.collection_id(collection).await?,
+                    record_id: record_id.to_string(),
+                    field_name: field.to_string(),
+                    x_on_behalf_of: None,
+                },
+            ),
+        )
+        .await?;
+        Ok(())
+    }
+
     /// `owner` の秘密情報 `name` の値を `X-On-Behalf-Of` で取り出す。設定が無ければ（404）`None`。
     /// 値はエラー・span に入れない（失敗は状態コードだけ）
     pub(crate) async fn secret_value_as(
