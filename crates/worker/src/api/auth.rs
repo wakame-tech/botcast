@@ -1,9 +1,7 @@
 use crate::usecase::cms_client::traced_cms_call_raw;
 use anyhow::Context;
 use axum::http::{header::AUTHORIZATION, HeaderMap};
-use cms_client::apis::{
-    collections_api, configuration::Configuration, users_api, Error as CmsError,
-};
+use cms_client::apis::{configuration::Configuration, users_api, Error as CmsError};
 use reqwest::StatusCode;
 
 /// `Authorization: Bearer <token>` からトークンを取り出す。
@@ -59,33 +57,6 @@ impl CmsTokenVerifier {
             http: reqwest::Client::new(),
             base_url: base_url.trim_end_matches('/').to_string(),
             tenant,
-        }
-    }
-
-    pub(crate) async fn verify(&self, token: &str) -> anyhow::Result<TokenStatus> {
-        let config = Configuration {
-            base_path: self.base_url.clone(),
-            client: self.http.clone(),
-            bearer_access_token: Some(token.to_string()),
-            ..Configuration::new()
-        };
-        let res = traced_cms_call_raw(
-            "GET",
-            "/t/{tenantId}/collections",
-            collections_api::collection_api_list(
-                &config,
-                collections_api::CollectionApiListParams {
-                    tenant_id: self.tenant.clone(),
-                    x_on_behalf_of: None,
-                },
-            ),
-        )
-        .await;
-        match res {
-            Ok(_) => Ok(TokenStatus::Valid),
-            Err(CmsError::ResponseError(e)) => token_status(e.status),
-            Err(e) => Err(anyhow::Error::msg(e.to_string()))
-                .context("CMS request failed while verifying token"),
         }
     }
 }

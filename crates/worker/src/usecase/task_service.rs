@@ -3,24 +3,18 @@ use super::cms_client::CmsClient;
 use super::episode_generation::EpisodeGenerationService;
 use super::episode_service::EpisodeService;
 use super::fetch_url_tool::{FetchUrlTool, FETCH_URL_SYSTEM_PROMPT};
+use super::job_queue::JobExecutor;
 use super::safe_fetch::{SafeFetcher, UrlFetcher, USER_AGENT};
 use super::script_agent::{LlmScriptAgent, ScriptAgent};
 use super::script_output::{parse_script_output, save_script};
 use super::voices::{cast_of_podcast, Voice};
 use crate::error::Error;
-use crate::trace_context;
 use crate::worker::use_work_dir;
 use anyhow::Context;
-use kafru::queue::{Queue, QueueData, QueueListConditions, QueueStatus};
-use kafru::task::RecordId;
-use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 use tracing::instrument;
 use uuid::Uuid;
-
-/// LLM のトークン数の合計を入れるジョブの引数のキー（[`JobInfo::usage`]）
-pub(crate) const USAGE_PARAM: &str = "usage";
 
 /// worker が処理する kafru のキュー名 (`{server}-{queue}`)
 pub(crate) const QUEUE_NAME: &str = "botcast-worker-default";
@@ -60,28 +54,26 @@ impl Args {
 
 /// タスクのエンキューと実行を担当するサービス。
 ///
-/// kafru キューに `Args` を直接 JSON として積み、ジョブハンドラー側で取り出して実行する。
+/// ジョブは CMS の `jobs` に積まれ、[`super::job_queue::JobRunner`] が取って [`JobExecutor`] として実行する。
 ///
 /// # タスクフロー
 ///
-/// ジョブは worker の MCP サーバー (`/mcp`) のツールから投入する。
+/// ジョブは web の `POST /jobs`、または CMS の API・MCP で `jobs` のレコードを作って積む。
 /// 音声生成 (`GenerateAudio`) の流れは [`EpisodeService`] を参照。
 ///
 /// ## 台本生成 (`GenerateScript`)
 ///
 /// ```mermaid
 /// sequenceDiagram
-///   participant client as MCP クライアント
-///   participant wmcp as worker MCP (/mcp)
-///   participant kafru as kafru
+///   participant client as web / MCP クライアント
 ///   participant worker as worker
 ///   participant llm as Anthropic API
 ///   participant cms as botcast-cms MCP
 ///   participant rest as botcast-cms
 ///
-///   client->>wmcp: tools/call generate_script
-///   wmcp->>kafru: push job {args}
-///   kafru->>worker: execute job
+///   client->>rest: POST /records/{jobs}（status: queued）
+///   worker->>rest: GET /records/{jobs}?filter=status:eq:queued
+///   worker->>rest: PUT /records/{jobs}/{id}（If-Match、status: running）
 ///   worker->>rest: GET /me/secrets/anthropic_api_key/value（X-On-Behalf-Of: 番組の持ち主）
 ///   loop エージェントループ
 ///     worker->>llm: messages + 読み取りのツール + output_config.format
@@ -103,7 +95,6 @@ pub(crate) struct TaskService {
     cms: Arc<CmsClient>,
     episode_service: EpisodeService,
     episode_generation_service: EpisodeGenerationService,
-    kafru_queue: Arc<Queue<'static>>,
 }
 
 impl TaskService {
@@ -111,89 +102,12 @@ impl TaskService {
         cms: Arc<CmsClient>,
         episode_service: EpisodeService,
         episode_generation_service: EpisodeGenerationService,
-        kafru_queue: Arc<Queue<'static>>,
     ) -> Self {
         Self {
             cms,
             episode_service,
             episode_generation_service,
-            kafru_queue,
         }
-    }
-
-    /// ジョブを積む。今の span の trace context を引数に入れ、実行側の span の親にする（[`trace_context`]）
-    #[instrument(skip(self, args), fields(job.kind = args.kind()))]
-    pub(crate) async fn create_task(&self, args: Args) -> anyhow::Result<(), Error> {
-        let mut params = HashMap::new();
-        params.insert(
-            "args".to_string(),
-            serde_json::to_value(&args).map_err(|e| Error::Other(anyhow::anyhow!(e)))?,
-        );
-        trace_context::insert_into_params(&mut params, &tracing::Span::current());
-        let queue_data = QueueData {
-            queue: Some(QUEUE_NAME.to_string()),
-            name: Some("execute_task".to_string()),
-            handler: Some("execute_task".to_string()),
-            parameters: Some(params),
-            ..Default::default()
-        };
-        self.kafru_queue
-            .push(queue_data)
-            .await
-            .map_err(|e| Error::Other(anyhow::anyhow!("Failed to enqueue task: {}", e)))?;
-        Ok(())
-    }
-
-    pub(crate) async fn list_jobs(&self) -> anyhow::Result<Vec<JobInfo>, Error> {
-        self.kafru_queue
-            .list(QueueListConditions {
-                status: Some(vec![
-                    QueueStatus::Waiting.to_string(),
-                    QueueStatus::InProgress.to_string(),
-                    QueueStatus::Error.to_string(),
-                    QueueStatus::Completed.to_string(),
-                ]),
-                queue: Some(vec![QUEUE_NAME.to_string()]),
-                limit: Some(100),
-            })
-            .await
-            .map_err(|e| Error::Other(anyhow::anyhow!(e)))?
-            .into_iter()
-            .map(JobInfo::try_from)
-            .collect()
-    }
-
-    /// 実行中のジョブの引数を書き換える（traceparent を持たずに積まれたジョブの traceparent・トークン数の合計を書き足す）
-    pub(crate) async fn update_params(
-        &self,
-        job_id: RecordId,
-        params: HashMap<String, serde_json::Value>,
-    ) -> anyhow::Result<(), Error> {
-        self.kafru_queue
-            .update(
-                job_id,
-                QueueData {
-                    parameters: Some(params),
-                    // update は None の項目を元の値のままにする。queue の既定値は "default" なので明示する
-                    queue: Some(QUEUE_NAME.to_string()),
-                    ..Default::default()
-                },
-            )
-            .await
-            .map_err(|e| Error::Other(anyhow::anyhow!("Failed to update job params: {}", e)))?;
-        Ok(())
-    }
-
-    pub(crate) async fn get_job_status(&self, job_id: &str) -> anyhow::Result<JobInfo, Error> {
-        let id: RecordId = job_id
-            .parse()
-            .map_err(|e| Error::Other(anyhow::anyhow!("invalid job_id: {}", e)))?;
-        let data = self
-            .kafru_queue
-            .get(id)
-            .await
-            .map_err(|e| Error::Other(anyhow::anyhow!("job not found: {}", e)))?;
-        JobInfo::try_from(data)
     }
 
     /// ジョブを実行する。LLM を呼んだら（失敗しても）そのトークン数の合計を `usage` に入れる
@@ -387,41 +301,10 @@ pub(crate) fn cast_prompt(cast: &[(String, Option<Voice>)]) -> Option<String> {
     ))
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct JobInfo {
-    pub id: String,
-    pub name: String,
-    pub status: String,
-    /// ジョブを実行した（API から積んだジョブは積んだときの）トレースの ID。Jaeger の `/trace/{traceId}` で開ける
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trace_id: Option<String>,
-    /// LLM を呼んだジョブのトークン数の合計（ユーザーが自分の費用を把握するため）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub usage: Option<Usage>,
-}
-
-impl TryFrom<QueueData> for JobInfo {
-    type Error = Error;
-
-    fn try_from(q: QueueData) -> Result<Self, Self::Error> {
-        Ok(JobInfo {
-            id: q
-                .id
-                .map(|r| r.to_string())
-                .ok_or_else(|| Error::Other(anyhow::anyhow!("missing job id")))?,
-            name: q.name.unwrap_or_default(),
-            status: q.status.map(|s| s.to_string()).unwrap_or_default(),
-            trace_id: q
-                .parameters
-                .as_ref()
-                .and_then(trace_context::trace_id_from_params),
-            usage: q
-                .parameters
-                .as_ref()
-                .and_then(|p| p.get(USAGE_PARAM))
-                .and_then(|u| serde_json::from_value(u.clone()).ok()),
-        })
+#[async_trait::async_trait]
+impl JobExecutor for TaskService {
+    async fn execute(&self, args: Args, usage: &mut Option<Usage>) -> Result<(), Error> {
+        self.execute_args(args, usage).await
     }
 }
 
@@ -566,44 +449,6 @@ mod tests {
         ));
         assert!(result.is_err());
         assert!(!called.get());
-    }
-
-    #[test]
-    fn job_info_try_from_missing_id_returns_error() {
-        let data = QueueData {
-            id: None,
-            name: Some("test".to_string()),
-            ..Default::default()
-        };
-        let result = JobInfo::try_from(data);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn job_info_has_trace_id_from_params() {
-        let data = QueueData {
-            id: Some("queue:abc".parse().unwrap()),
-            name: Some("execute_task".to_string()),
-            parameters: Some(HashMap::from([(
-                trace_context::TRACEPARENT_PARAM.to_string(),
-                serde_json::json!("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"),
-            )])),
-            ..Default::default()
-        };
-        let info = JobInfo::try_from(data).unwrap();
-        assert_eq!(
-            serde_json::to_value(&info).unwrap()["traceId"],
-            "0af7651916cd43dd8448eb211c80319c"
-        );
-
-        // traceparent を持たない以前のジョブは traceId を出さない
-        let old = QueueData {
-            id: Some("queue:abc".parse().unwrap()),
-            parameters: Some(HashMap::new()),
-            ..Default::default()
-        };
-        let json = serde_json::to_value(JobInfo::try_from(old).unwrap()).unwrap();
-        assert!(json.get("traceId").is_none(), "{json}");
     }
 
     #[test]

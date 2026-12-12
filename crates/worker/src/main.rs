@@ -2,7 +2,7 @@ use std::sync::Arc;
 use worker::{
     api::start_api,
     usecase::Provider,
-    worker::{start_schedule_sync, start_worker},
+    worker::{start_job_runner, start_schedule_sync, start_worker},
 };
 
 #[tokio::main]
@@ -15,14 +15,14 @@ async fn main() -> anyhow::Result<()> {
             .await
             .map_err(|e| anyhow::anyhow!("Failed to connect to kafru DB: {}", e))?,
     );
-    let kafru_queue = Arc::new(kafru::queue::Queue::new(Some(kafru_db.clone())).await);
 
     worker::usecase::collections::seed_from_env().await?;
 
     // TTS エンジンの設定は起動時に検証する
     let tts_config = audio_generator::config::TtsConfig::from_env()
         .map_err(|e| e.context("invalid TTS engine config"))?;
-    let provider = Arc::new(Provider::new(kafru_queue, &tts_config)?);
+    let provider = Arc::new(Provider::new(&tts_config)?);
+    start_job_runner(provider.clone());
     start_worker(provider.clone(), kafru_db.clone());
     start_schedule_sync(provider.clone(), kafru_db);
     start_api(provider).await
