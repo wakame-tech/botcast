@@ -1,7 +1,12 @@
 # botcast-cms の MCP サーバー (worker が子プロセスとして起動する)。
 # botcast-cms のリリース時に GHCR に push されるイメージから /mcp をコピーする
+# worldline の CLI（世界の lint）は、worldline のリリースのタグで GHCR に push されるイメージから取る
+# （private のパッケージ。Manage Actions access でこのリポジトリに読み取りを許している）
+# FROM で使う ARG は最初の FROM より前に置く
 ARG CMS_MCP_IMAGE=ghcr.io/wakame-tech/botcast-cms-mcp:latest
+ARG WORLDLINE_IMAGE=ghcr.io/wakame-tech/worldline:v0.8.0
 FROM ${CMS_MCP_IMAGE} AS mcp
+FROM ${WORLDLINE_IMAGE} AS worldline
 
 # 依存のビルドを cargo-chef で別レイヤーに分ける。
 # CI の gha キャッシュには RUN --mount=type=cache の中身が残らないため、
@@ -15,17 +20,6 @@ FROM chef AS planner
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
 RUN cargo chef prepare --recipe-path recipe.json
-
-# worldline の CLI（世界の lint）。private のリポジトリを BuildKit の secret `worldline_token` で取る
-# （トークンは URL に入れず、この RUN の中だけで http.extraHeader に渡す）
-FROM chef AS worldline
-ARG WORLDLINE_TAG=v0.8.0
-RUN apk add --no-cache git
-RUN --mount=type=secret,id=worldline_token \
-    git -c http.extraHeader="Authorization: Basic $(printf 'x-access-token:%s' "$(cat /run/secrets/worldline_token)" | base64 | tr -d '\n')" \
-      clone --depth 1 --branch "${WORLDLINE_TAG}" https://github.com/wakame-tech/worldline.git /worldline \
- && cargo install --locked --path /worldline/crates/cli --root /out \
- && rm -rf /worldline
 
 FROM chef AS builder
 COPY --from=planner /app/recipe.json recipe.json
@@ -41,7 +35,7 @@ WORKDIR /app
 RUN apk add --no-cache ffmpeg nodejs ca-certificates git
 COPY --from=builder /app/worker-bin ./worker
 COPY --from=builder /app/world-bin /usr/local/bin/world
-COPY --from=worldline /out/bin/worldline /usr/local/bin/worldline
+COPY --from=worldline /usr/local/bin/worldline /usr/local/bin/worldline
 COPY --from=mcp /mcp ./mcp
 ENV MCP_SERVER_CMD=node \
     MCP_SERVER_ARGS=/app/mcp/build/index.js \

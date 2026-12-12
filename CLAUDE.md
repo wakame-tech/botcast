@@ -108,7 +108,7 @@ cd web && npm run check
 - 取り込み・書き出し・lint: `cargo run -p worker --bin world -- import <dir> --title <t> --owner user:xxxx` / `export <world_id> <dir> --owner user:xxxx` / `lint <world_id> --owner user:xxxx`（イメージには `world` として入っている）
 - ジョブ `lintWorld`（queue `interactive`。`{ worldId, changes? }`、`changes` は `{ op: "put", path, body }` / `{ op: "delete", path }`）: 世界を一時ディレクトリに書き出して lint し、`changes` を当てた写しとの指摘の差（worldline の skill と同じ鍵）を `result` の `{ revision, base: { exit, counts }, draft?: { exit, counts, added, resolved, addsViolation } }` に書く。保存しない
 - 台本生成の LLM が MCP で読めるのは `podcasts` / `episodes` / `mails` だけ（`mcp_client.rs` の `LLM_READABLE_COLLECTIONS` と `allow_collections`。`lintWorld` のジョブが章の本文を持つ `jobs` などに届かせない）
-- イメージには worldline（`WORLDLINE_TAG`、既定 v0.8.0）と git を入れる。worldline はビルド時の BuildKit の secret `worldline_token`（CI はリポジトリの secret `WORLDLINE_TOKEN`）で private のリポジトリから取る
+- イメージには worldline と git を入れる。worldline は worldline のリポジトリがタグで GHCR に push するイメージ（`WORLDLINE_IMAGE`、既定 `ghcr.io/wakame-tech/worldline:v0.8.0`）から取る。private のパッケージなので、パッケージの設定の Manage Actions access でこのリポジトリに読み取りを許す（botcast-cms-mcp と同じ）。手元でビルドするときは `docker login ghcr.io`
 - 実物の確かめ: `cargo test -p worker -- --ignored git_world_lints_with_worldline`（手元の bare repo と worldline。CMS は使わない）
 
 ## 声と配役

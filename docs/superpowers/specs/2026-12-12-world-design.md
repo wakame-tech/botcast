@@ -122,7 +122,7 @@ LLM モード（`generator: "llm"`）で、番組に `world_id` があるとき�
 
 > 段階 1 で実装した形は CLAUDE.md の「世界（worldline）」。下は段階 2 以降の予定を含む
 
-- **イメージ**: `worldline` CLI を版を固定して入れる（BuildKit の secret でビルド）と git
+- **イメージ**: `worldline` CLI（worldline のリポジトリが GHCR に出すイメージから、版を固定して取る）と git
 - **crate**: `world`（`WorldStore` / `Linter` の抽象、指摘の差 `delta`）、`world-git` + `world-artifacts`（Artifacts の repo）、`world-fs`（作業ツリー）、`worldline-runner`（CLI）。手順 4 の「別の写しに置いて lint」は `world::apply_changes` + `world_fs::write_snapshot` + `world::delta`
 - **`episode_generation.rs`**: 上の 1〜8 を LLM モードに足す
 - **MCP のツールの制限**: LLM が読めるコレクションを `podcasts` / `episodes` / `mails` の許可リストにする
