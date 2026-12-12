@@ -154,7 +154,8 @@ cd web && npm run check
   - 読めない読み込み元があればジョブを失敗させる（飛ばさない）。使った読み込み元と commit は span `skills.load` の `skills.sources` に残す
   - frontmatter の `name`・`description` は 1 行（YAML の `>`・`|` は不可）。説明に制御文字は不可
   - 実物の GitHub への確認: `cargo test -p worker -- --ignored github_against_real_repo`
-- 次の段（#195）: プロンプトを番組の情報から組み立てて `schedule.prompt` を任意にする。その後 Artifacts・非公開 repo
+- LLM のプロンプトは番組の ID・題名・説明（`podcast_profile`）から組み立てる。持ち主の指示（`schedule.prompt`・手での再生成の `prompt`）は任意で、無ければ題名・説明と skill に沿って書かせる（`owner_instruction`）。番組ごとの決まりは skill に書く
+- 次の段（#195）: Cloudflare Artifacts・非公開 repo を skill の読み込み元に足す
 
 ## Web の取得（fetch_url・schedule.sources）
 

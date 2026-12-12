@@ -172,15 +172,13 @@ export function PodcastEditor({
 	const sourceProblems = sources
 		.map((url) => ({ url, problem: sourceProblem(url, allowedHosts) }))
 		.filter((p) => p.problem !== null);
-	const complete =
-		generator === "script" ? scriptId !== "" : prompt.trim() !== "";
+	// LLM は指示が無くても番組の題名・説明と skill で書ける
+	const complete = generator === "script" ? scriptId !== "" : true;
 	const scheduleError =
 		sources.length > MAX_SOURCES
 			? `URL は ${MAX_SOURCES} 個までです`
 			: (enabled || schedule) && !complete
-				? generator === "script"
-					? "自動生成の設定には、スクリプトを選んでください"
-					: "自動生成の設定には、LLM への指示を書いてください"
+				? "自動生成の設定には、スクリプトを選んでください"
 				: null;
 
 	const invalid =
@@ -190,12 +188,12 @@ export function PodcastEditor({
 		!!skillsResult.error;
 
 	const buildSchedule = (): PodcastSchedule | undefined => {
-		// スキーマは script なら script_id、llm なら prompt を求める。足りなければ保存しない
+		// スキーマは script なら script_id を求める。足りなければ保存しない
 		if (!complete) return undefined;
 		const next: PodcastSchedule = { cron: cron.trim(), generator, enabled };
 		if (scriptId) next.script_id = scriptId;
 		if (generator === "script") next.arguments = args;
-		else next.prompt = prompt;
+		else if (prompt.trim()) next.prompt = prompt;
 		if (sources.length > 0) next.sources = sources;
 		return next;
 	};
@@ -440,9 +438,9 @@ export function PodcastEditor({
 				</>
 			) : (
 				<Field
-					label="LLM への指示"
+					label="LLM への指示 (任意)"
 					htmlFor="schedule-prompt"
-					hint="配役は自動で渡します。資料の URL は fetch_url ツールで開けます"
+					hint="番組の題名・説明・配役は自動で渡します。毎回の決まり (口調・コーナーなど) は skill に書くと、手での作り直しにも効きます。資料の URL は fetch_url ツールで開けます"
 				>
 					<Textarea
 						id="schedule-prompt"
