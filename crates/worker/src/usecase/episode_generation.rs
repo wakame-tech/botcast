@@ -1,18 +1,24 @@
 use super::agent_service::{LocalTool, Usage};
 use super::cms_client::{CmsClient, ListQuery, ScriptOutput};
 use super::fetch_url_tool::{content_json, FetchUrlTool, FETCH_URL_SYSTEM_PROMPT};
+use super::guest_episode::{
+    converse, GuestSpeaker, HostSpeaker, GUEST_PERSONA_SYSTEM_PROMPT, GUEST_SYSTEM_PROMPT,
+    HOST_SYSTEM_PROMPT,
+};
+use super::guests::{guests_of, Appearance, GuestStore, GUEST_LINES};
 use super::safe_fetch::{SafeFetcher, UrlFetcher, USER_AGENT};
 use super::script_agent::{LlmScriptAgent, ScriptAgent};
 use super::script_output::parse_script_output as parse_llm_output;
 use super::skills::{GitHubHttp, PodcastSkills, SkillLoader};
 use super::task_service::{cast_prompt, script_system_prompt};
 use super::voices::{cast_of_podcast, VoiceStore};
-use super::world_context::{world_prompt, WorldContexts, WORLD_SYSTEM_PROMPT};
+use super::world_context::{world_prompt, WorldContexts, WorldTime, WORLD_SYSTEM_PROMPT};
 use anyhow::{bail, Context};
 use async_trait::async_trait;
 use audio_generator::models::Section;
 use serde::Deserialize;
 use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use tracing::instrument;
 
@@ -55,6 +61,8 @@ pub(crate) struct GeneratedEpisode {
     pub title: String,
     /// 検証済みの `Section` 配列 (JSON のまま CMS に保存する)
     pub sections: Value,
+    /// ゲスト回で話したゲスト: 別名 → (ユーザー ID, 話したセリフ)。ゲスト回でなければ空
+    pub guests: BTreeMap<String, (String, Vec<String>)>,
 }
 
 /// スクリプトの標準出力 `{ title?, sections }` を解釈する
@@ -79,7 +87,11 @@ pub(crate) fn parse_script_output(
         .filter(|t| !t.is_empty())
         .unwrap_or(default_title)
         .to_string();
-    Ok(GeneratedEpisode { title, sections })
+    Ok(GeneratedEpisode {
+        title,
+        sections,
+        guests: BTreeMap::new(),
+    })
 }
 
 /// 番組の定期実行で台本を作る方法（`podcasts.data.schedule.generator`。無ければ `script`）
@@ -156,6 +168,8 @@ pub(crate) trait GenerationCms: Send + Sync {
     async fn execute_script(&self, code: &str) -> anyhow::Result<ScriptOutput>;
     /// 配役の声を探すのに使う
     fn voices(&self) -> &dyn VoiceStore;
+    /// ゲストの同意を読むのに使う
+    fn guests(&self) -> &dyn GuestStore;
 }
 
 #[async_trait]
@@ -182,6 +196,9 @@ impl GenerationCms for CmsClient {
         CmsClient::execute_script(self, code).await
     }
     fn voices(&self) -> &dyn VoiceStore {
+        self
+    }
+    fn guests(&self) -> &dyn GuestStore {
         self
     }
 }
@@ -299,18 +316,104 @@ impl EpisodeGenerator<'_> {
             }
         };
 
-        self.cms
-            .create_record_as(
-                "episodes",
-                serde_json::json!({
-                    "podcast_id": podcast_id,
-                    "title": episode.title,
-                    "description": "",
-                    "sections": episode.sections,
-                }),
-                episode_owner(&podcast),
-            )
+        let mut data = serde_json::json!({
+            "podcast_id": podcast_id,
+            "title": episode.title,
+            "description": "",
+            "sections": episode.sections,
+        });
+        if !episode.guests.is_empty() {
+            data["guests"] = episode
+                .guests
+                .iter()
+                .map(|(alias, (user, _))| (alias.clone(), Value::from(user.clone())))
+                .collect::<serde_json::Map<_, _>>()
+                .into();
+        }
+        let episode_id = self
+            .cms
+            .create_record_as("episodes", data, episode_owner(&podcast))
+            .await?;
+        // ゲストのセリフの控えはゲスト本人の持ち物にする（音声はここにある本文だけをゲストの声で読む）
+        for (alias, (user, lines)) in &episode.guests {
+            self.cms
+                .create_record_as(
+                    GUEST_LINES,
+                    serde_json::json!({ "episode_id": episode_id, "speaker": alias, "lines": lines }),
+                    Some(user),
+                )
+                .await
+                .with_context(|| format!("Failed to save the lines of guest {alias:?}"))?;
+        }
+        Ok(episode_id)
+    }
+
+    /// 番組の `guests` のうち、出演に同意したゲスト（同意はゲスト本人のレコードだけ）
+    async fn consenting_guests(
+        &self,
+        podcast: &Value,
+    ) -> anyhow::Result<Vec<(String, Appearance)>> {
+        let podcast_id = podcast["id"].as_str().unwrap_or_default();
+        let mut out = vec![];
+        for (alias, user) in guests_of(podcast)? {
+            if let Some(appearance) = self.cms.guests().appearance(podcast_id, &user).await? {
+                out.push((alias, appearance));
+            }
+        }
+        Ok(out)
+    }
+
+    /// ゲストの番に使うもの（ゲストの skill・世界の文脈）をゲストとして用意する
+    async fn guest_speaker(
+        &self,
+        alias: String,
+        appearance: Appearance,
+    ) -> anyhow::Result<GuestSpeaker> {
+        let user = appearance.user.clone();
+        let source = serde_json::json!({
+            "owner_id": user,
+            "data": { "skills": appearance.skills.clone().unwrap_or_else(|| serde_json::json!([])) }
+        });
+        let skills = self
+            .skills
+            .load(&source)
             .await
+            .with_context(|| format!("Failed to load the skills of guest {alias:?}"))?
+            .set;
+        let mut system = GUEST_SYSTEM_PROMPT.to_string();
+        let knowledge = match &appearance.persona {
+            Some(persona) => {
+                let persona: super::act::Persona = serde_json::from_value(persona.clone())
+                    .with_context(|| format!("invalid persona of guest {alias:?}"))?;
+                let at = match persona.at.as_deref() {
+                    Some(at) => WorldTime::parse_at(at)?,
+                    None => WorldTime::Now(chrono::Utc::now()),
+                };
+                let context = self
+                    .worlds
+                    .context(
+                        &user,
+                        &persona.world_id,
+                        std::slice::from_ref(&persona.person),
+                        at,
+                    )
+                    .await
+                    .with_context(|| {
+                        format!("Failed to build the world context of guest {alias:?}")
+                    })?;
+                system.push_str(GUEST_PERSONA_SYSTEM_PROMPT);
+                Some(serde_json::to_string(&context)?)
+            }
+            None => None,
+        };
+        system.push_str(&skills.system_prompt());
+        Ok(GuestSpeaker {
+            alias,
+            appearance,
+            system,
+            tools: skills.tools(),
+            knowledge,
+        })
     }
 
     /// `schedule.sources` を許可したホストだけから取得する（1 つでも失敗したらジョブを失敗させる）
@@ -417,6 +520,54 @@ impl EpisodeGenerator<'_> {
         let mut tools: Vec<Arc<dyn LocalTool>> =
             vec![Arc::new(FetchUrlTool::new(self.fetcher.clone()))];
         tools.extend(skills.tools());
+
+        // ゲスト回: 同意したゲストがいれば、ホストとゲストが交代で話す
+        let consenting = self.consenting_guests(podcast).await?;
+        if !consenting.is_empty() {
+            let aliases: BTreeSet<String> = cast.iter().map(|(a, _)| a.clone()).collect();
+            if aliases.is_empty() {
+                bail!("a guest episode needs the host's cast");
+            }
+            let mut guests = vec![];
+            for (alias, appearance) in consenting {
+                if aliases.contains(&alias) {
+                    bail!("guest alias {alias:?} is also in the podcast cast");
+                }
+                guests.push(self.guest_speaker(alias, appearance).await?);
+            }
+            system.push_str(HOST_SYSTEM_PROMPT);
+            let host = HostSpeaker {
+                owner: podcast["owner_id"].as_str().map(str::to_string),
+                system,
+                prompt: user,
+                tools,
+                aliases,
+            };
+            let script =
+                converse(self.agent, &podcast_profile(podcast), &host, &guests, usage).await?;
+            tracing::info!(
+                script.sections = script.sections.len(),
+                script.guests = script.guest_lines.len(),
+                "generated a guest episode"
+            );
+            let users: BTreeMap<&str, &str> = guests
+                .iter()
+                .map(|g| (g.alias.as_str(), g.appearance.user.as_str()))
+                .collect();
+            return Ok(GeneratedEpisode {
+                title: script.title.unwrap_or_else(|| default_title.to_string()),
+                sections: Value::from(script.sections),
+                guests: script
+                    .guest_lines
+                    .into_iter()
+                    .map(|(alias, lines)| {
+                        let user = users[alias.as_str()].to_string();
+                        (alias, (user, lines))
+                    })
+                    .collect(),
+            });
+        }
+
         let run = self
             .agent
             .generate(podcast["owner_id"].as_str(), &system, &user, tools)
@@ -436,6 +587,7 @@ impl EpisodeGenerator<'_> {
         Ok(GeneratedEpisode {
             title: script.title.unwrap_or_else(|| default_title.to_string()),
             sections: script.sections,
+            guests: BTreeMap::new(),
         })
     }
 }
@@ -579,6 +731,40 @@ mod tests {
         fn voices(&self) -> &dyn VoiceStore {
             self
         }
+        fn guests(&self) -> &dyn GuestStore {
+            self
+        }
+    }
+
+    #[async_trait]
+    impl GuestStore for FakeCms {
+        async fn appearance(
+            &self,
+            podcast_id: &str,
+            user: &str,
+        ) -> anyhow::Result<Option<Appearance>> {
+            Ok(self
+                .records
+                .get(crate::usecase::guests::APPEARANCES)
+                .into_iter()
+                .flatten()
+                .find(|r| r["owner_id"] == user && r["data"]["podcast_id"] == podcast_id)
+                .map(|r| Appearance {
+                    id: r["id"].as_str().unwrap().into(),
+                    user: user.into(),
+                    voice: r["data"]["voice"].as_str().unwrap().into(),
+                    persona: Some(r["data"]["persona"].clone()).filter(|v| !v.is_null()),
+                    skills: None,
+                }))
+        }
+        async fn guest_lines(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> anyhow::Result<Option<Vec<String>>> {
+            Ok(None)
+        }
     }
 
     #[async_trait]
@@ -601,6 +787,8 @@ mod tests {
     struct FakeAgent {
         output: anyhow::Result<String, String>,
         calls: Mutex<Vec<AgentCall>>,
+        /// ゲスト回の番ごとの応答
+        turns: Mutex<Vec<String>>,
     }
 
     /// 持ち主・システムプロンプト・ユーザーメッセージ・ツールの名前
@@ -611,6 +799,7 @@ mod tests {
             Self {
                 output: Ok(output.to_string()),
                 calls: Default::default(),
+                turns: Default::default(),
             }
         }
     }
@@ -637,6 +826,27 @@ mod tests {
                     output_tokens: 20,
                     ..Default::default()
                 }),
+            }
+        }
+
+        async fn turn(
+            &self,
+            owner: Option<&str>,
+            system: &str,
+            prompt: &str,
+            local_tools: Vec<Arc<dyn LocalTool>>,
+            _schema: &Value,
+        ) -> AgentRun {
+            self.calls.lock().unwrap().push((
+                owner.map(str::to_string),
+                system.to_string(),
+                prompt.to_string(),
+                local_tools.iter().map(|t| t.name().to_string()).collect(),
+            ));
+            let output = self.turns.lock().unwrap().remove(0);
+            AgentRun {
+                result: Ok(output),
+                usage: None,
             }
         }
     }
@@ -846,6 +1056,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn guest_episode_keeps_the_guest_lines_with_the_guest() {
+        let mut podcast = podcast(llm_schedule());
+        podcast["data"]["schedule"]["sources"] = json!([]);
+        podcast["data"]["guests"] = json!({ "rin": "user:rin", "ran": "user:ran" });
+        let cms = FakeCms::default()
+            .with("podcasts", podcast)
+            .with("voices", voice("zenn-mina", "ミナ"))
+            .with("voices", voice("zenn-yui", "ユイ"))
+            // 凛は本人が同意した。蘭の同意はホストが勝手に作ったもので使わない
+            .with(
+                "appearances",
+                json!({ "id": "a1", "owner_id": "user:rin", "data": {
+                    "podcast_id": "p1", "voice": "bot-rf-rin",
+                    "persona": { "world_id": "w1", "person": "rin" }
+                }}),
+            )
+            .with(
+                "appearances",
+                json!({ "id": "a2", "owner_id": "user:a", "data": { "podcast_id": "p1", "voice": "x" } }),
+            );
+        let agent = FakeAgent::returning("unused");
+        *agent.turns.lock().unwrap() = vec![
+            json!({ "next": "rin", "sections": [{ "type": "Serif", "speaker": "ミナ", "text": "ゲストは凛さん" }] })
+                .to_string(),
+            json!({ "lines": [{ "text": "どうも" }] }).to_string(),
+            json!({ "next": "end", "sections": [{ "type": "Serif", "speaker": "ユイ", "text": "またね" }] })
+                .to_string(),
+        ];
+        let worlds = FakeContexts::default();
+        let id = EpisodeGenerator {
+            cms: &cms,
+            agent: &agent,
+            fetcher: fetcher(),
+            worlds: &worlds,
+            skills: Arc::new(crate::usecase::skills::tests::builtin_loader()),
+        }
+        .generate("p1", &mut None)
+        .await
+        .unwrap();
+        let created = cms.created.lock().unwrap();
+        assert_eq!(created[0].0, "episodes");
+        assert_eq!(created[0].1["guests"], json!({ "rin": "user:rin" }));
+        let speakers: Vec<_> = created[0].1["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["speaker"].clone())
+            .collect();
+        assert_eq!(speakers, [json!("ミナ"), json!("rin"), json!("ユイ")]);
+        // 控えは凛の持ち物
+        assert_eq!(created[1].0, GUEST_LINES);
+        assert_eq!(
+            created[1].1,
+            json!({ "episode_id": id, "speaker": "rin", "lines": ["どうも"] })
+        );
+        assert_eq!(created[1].2.as_deref(), Some("user:rin"));
+        // 凛の世界は凛として開く
+        assert_eq!(
+            worlds.calls.lock().unwrap()[0],
+            (
+                "user:rin".to_string(),
+                "w1".to_string(),
+                vec!["rin".to_string()]
+            )
+        );
+        let calls = agent.calls.lock().unwrap();
+        assert_eq!(calls[1].0.as_deref(), Some("user:rin"));
+        assert_eq!(calls[0].0.as_deref(), Some("user:a"));
+    }
+
+    #[tokio::test]
     async fn llm_mode_uses_the_title_from_the_llm() {
         let cms = llm_cms(llm_schedule());
         let agent = FakeAgent::returning(
@@ -965,6 +1246,7 @@ mod tests {
                 FakeAgent {
                     output: Err("LLM の API キーが設定されていません".into()),
                     calls: Default::default(),
+                    turns: Default::default(),
                 },
                 "API キー",
             ),
