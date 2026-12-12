@@ -6412,6 +6412,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "world-artifacts"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "world-git",
+]
+
+[[package]]
 name = "world-cms"
 version = "0.1.0"
 dependencies = [
