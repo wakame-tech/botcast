@@ -439,6 +439,11 @@ impl EpisodeGenerationService {
         self.skills.as_ref()
     }
 
+    /// skill を読む窓口（`act` も同じ読み込み元の形を使う）
+    pub(crate) fn skill_loader(&self) -> Arc<dyn SkillLoader> {
+        self.skills.clone()
+    }
+
     /// 番組の世界から文脈を作る窓口（手での台本の再生成も同じものを使う）
     pub(crate) fn worlds(&self) -> &dyn WorldContexts {
         self.worlds.as_ref()

@@ -450,7 +450,7 @@ pub(crate) fn jobs_schema() -> Value {
                 "properties": {
                     "type": {
                         "type": "string",
-                        "enum": ["generateAudio", "generateScript", "generateEpisode", "previewVoice", "lintWorld"]
+                        "enum": ["generateAudio", "generateScript", "generateEpisode", "previewVoice", "lintWorld", "act"]
                     }
                 },
                 "required": ["type"]

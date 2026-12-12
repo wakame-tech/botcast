@@ -333,10 +333,11 @@ pub(crate) fn concurrency_from_env() -> usize {
         .unwrap_or(DEFAULT_CONCURRENCY)
 }
 
-/// `default` の queue（番組・エピソードのジョブ）のランナー
+/// `default` の queue（番組・エピソード・`act` のジョブ）のランナー
 pub(crate) fn task_runner(
     cms: Arc<CmsClient>,
     executor: Arc<dyn JobExecutor>,
+    act: super::act::ActHandler,
     worker_id: String,
     concurrency: usize,
 ) -> JobRunner {
@@ -344,10 +345,13 @@ pub(crate) fn task_runner(
         owners: cms.clone(),
         executor,
     });
-    let handlers = ["generateAudio", "generateScript", "generateEpisode"]
-        .into_iter()
-        .map(|kind| (kind.to_string(), handler.clone()))
-        .collect();
+    let mut handlers: HashMap<String, Arc<dyn JobHandler>> =
+        ["generateAudio", "generateScript", "generateEpisode"]
+            .into_iter()
+            .map(|kind| (kind.to_string(), handler.clone()))
+            .collect();
+    // ユーザーが自分で動くジョブ（外部の cron などが本人のジョブとして積む）
+    handlers.insert(super::act::ACT.to_string(), Arc::new(act));
     JobRunner::new(cms, handlers, worker_id, DEFAULT_QUEUE, concurrency)
 }
 

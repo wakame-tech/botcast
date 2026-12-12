@@ -81,6 +81,16 @@ impl Provider {
         })
     }
 
+    /// ユーザーが自分で動くジョブ `act`
+    pub(crate) fn act_handler(&self) -> super::act::ActHandler {
+        super::act::ActHandler {
+            store: self.cms.clone(),
+            agent: Arc::new(super::script_agent::LlmScriptAgent::new(self.cms.clone())),
+            skills: self.episode_generation_service().skill_loader(),
+            worlds: self.world_contexts(),
+        }
+    }
+
     pub(crate) fn episode_service(&self) -> EpisodeService {
         EpisodeService::new(
             self.cms.clone(),

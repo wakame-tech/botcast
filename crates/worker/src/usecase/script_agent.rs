@@ -1,6 +1,6 @@
 //! 台本を LLM に書かせる（`GenerateScript` と、番組の定期実行の LLM モードで共用する）。
 //!
-//! 番組の持ち主の API キー（BYOK）・モデルで、CMS の MCP ツールのうち読み取りだけと worker のツール
+//! 番組の持ち主（`act` ではジョブの持ち主）の API キー（BYOK）・モデルで、CMS の MCP ツールのうち読み取りだけと worker のツール
 //! （`fetch_url` など）を渡してエージェントを回し、structured outputs で台本の JSON を受け取る。
 //! 検証・保存は呼び出し側が行う
 
@@ -73,14 +73,15 @@ impl LlmScriptAgent {
     }
 }
 
-#[async_trait]
-impl ScriptAgent for LlmScriptAgent {
-    async fn generate(
+impl LlmScriptAgent {
+    /// エージェントを回す。`output_schema` があれば最終応答はそのスキーマの JSON
+    async fn run_agent(
         &self,
         owner: Option<&str>,
         system: &str,
         prompt: &str,
         local_tools: Vec<Arc<dyn LocalTool>>,
+        output_schema: Option<&serde_json::Value>,
     ) -> AgentRun {
         let agent = match self.prepare(owner, local_tools).await {
             Ok(agent) => agent,
@@ -91,8 +92,7 @@ impl ScriptAgent for LlmScriptAgent {
                 }
             }
         };
-        let output_schema = script_output_schema();
-        let result = agent.run(system, prompt, Some(&output_schema)).await;
+        let result = agent.run(system, prompt, output_schema).await;
         let usage = Some(agent.usage());
         // エージェントが失敗しても MCP サーバーの子プロセスは止める
         if let Err(e) = agent.close().await {
@@ -102,5 +102,47 @@ impl ScriptAgent for LlmScriptAgent {
             result: result.context("Agent failed"),
             usage,
         }
+    }
+}
+
+#[async_trait]
+impl ScriptAgent for LlmScriptAgent {
+    async fn generate(
+        &self,
+        owner: Option<&str>,
+        system: &str,
+        prompt: &str,
+        local_tools: Vec<Arc<dyn LocalTool>>,
+    ) -> AgentRun {
+        let output_schema = script_output_schema();
+        self.run_agent(owner, system, prompt, local_tools, Some(&output_schema))
+            .await
+    }
+}
+
+/// ユーザーが自分で動くジョブ（`act`）のエージェント。行動は道具の呼び出しそのもので、最終応答は使わない
+#[async_trait]
+pub(crate) trait ActAgent: Send + Sync {
+    /// `owner`（ジョブの持ち主）の API キー・モデルで、CMS の読み取りと `local_tools` を渡して回す
+    async fn act(
+        &self,
+        owner: &str,
+        system: &str,
+        prompt: &str,
+        local_tools: Vec<Arc<dyn LocalTool>>,
+    ) -> AgentRun;
+}
+
+#[async_trait]
+impl ActAgent for LlmScriptAgent {
+    async fn act(
+        &self,
+        owner: &str,
+        system: &str,
+        prompt: &str,
+        local_tools: Vec<Arc<dyn LocalTool>>,
+    ) -> AgentRun {
+        self.run_agent(Some(owner), system, prompt, local_tools, None)
+            .await
     }
 }
