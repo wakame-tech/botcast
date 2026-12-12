@@ -82,7 +82,7 @@
 - 世界には、まだ配信で話していない設定も入る。LLM に世界をそのまま渡すと先に言ってしまう
 - 裏設定は `secret` の概念（`notion`）で書く。知るには手段（居合わせた誰かが知っている、`find`）が要る
 - **LLM に渡す文脈は、キャラクターがその時点で知っていることだけにする**（原則 5）。`lint --json` の `states.<人物>` は時刻ごとの状態の列で、`knows` / `believes` を持つので、配信の時刻 `T` 以前の最後の値を取る
-- **LLM のツールから世界を外す**: 今の台本生成は CMS の読み取りツール（`READ_ONLY_CMS_TOOLS` = `RecordApi_list` / `RecordApi_read` など）をサービスのキーで渡しており、コレクションを問わず読める。このままだと LLM が `chapters` を直接読めて、上の絞り込みが意味を失う。worker の MCP クライアントで、`collectionId` が `worlds` / `chapters` の呼び出しを拒む（LLM に見せるスキーマはそのまま、実行の前に弾く）
+- **LLM のツールから世界を外す**: 今の台本生成は CMS の読み取りツール（`READ_ONLY_CMS_TOOLS` = `RecordApi_list` / `RecordApi_read` など）を番組の持ち主の代理（`X-On-Behalf-Of`）で渡しており、持ち主が読めるコレクションは問わず読める。`chapters` は持ち主のものなので、このままだと LLM が直接読めて、上の絞り込みが意味を失う。worker の MCP クライアントで、`collectionId` が `worlds` / `chapters` の呼び出しを拒む（LLM に見せるスキーマはそのまま、実行の前に弾く）
 - キャラクターは知っているがリスナーには明かしていない秘密: 配信の出来事で `listeners` の `knows` に新しく入った `secret` の概念を、その回の「明かしてよいもの」（持ち主の指示）と照らす。無ければ違反と同じに扱う。ただしこれは**事実として書いたもの**しか見えない（台本で口を滑らせて事実に書かなければ見えない。下の「生成の流れ」の手順 5 で抜き出しを強める）
 
 ## 生成の流れ（worker）
@@ -122,12 +122,12 @@ LLM モード（`generator: "llm"`）で、番組に `world_id` があるとき�
 - **`usecase/world.rs`（新規）**: 章の書き出し、lint の実行と JSON の解釈、2 つの結果の指摘の差、時刻 `T` の状態の取り出し
 - **`episode_generation.rs`**: 上の 1〜8 を LLM モードに足す
 - **MCP のツールの制限**: `worlds` / `chapters` への読み取りを LLM のツールから拒む
-- **API**: `POST /worlds/{id}/lint`（下書きの章を受け取り、差を返す。web の保存前の確認に使う）
+- **ジョブ `lintWorld`**（queue `interactive`）: `{ worldId, draft?: { chapterId?, path, body } }` を受け、下書きを置いた写しと今の世界の lint の差を `result` に書く。web の保存前の確認に使う（web は worker を直接呼ばず、CMS の `jobs` に積んで結果を読む）
 - **`collections.rs`**: `worlds` / `chapters` を足し、`podcasts` に `world_id` を足す
 
 ## web の変更
 
-- **世界のページ**: 章の一覧（`kind`・`status`・指摘の数）、章の編集（pug）、保存の前に `/worlds/{id}/lint` で差を見せる。増えた違反があれば保存しない。未規定の `need`（決めるべき値）を一覧にし、持ち主が答えられるようにする
+- **世界のページ**: 章の一覧（`kind`・`status`・指摘の数）、章の編集（pug）、保存の前に `lintWorld` のジョブで差を見せる。増えた違反があれば保存しない。未規定の `need`（決めるべき値）を一覧にし、持ち主が答えられるようにする
 - **エピソードのページ**: 持ち主にだけ、その回の章（事実）と lint の結果を出す
 
 ## 段階
