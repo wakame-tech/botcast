@@ -14,7 +14,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
-/// 1 人の知っていることの上限
+/// 1 人の知っていること・信じていることの上限（多ければ新しい方を残す）
 pub const MAX_KNOWS: usize = 50;
 /// 出来事の上限
 pub const MAX_EVENTS: usize = 20;
@@ -201,6 +201,12 @@ fn touches_secret(records: &Records, fact: &Value) -> bool {
 /// 時計・世界線・跳躍のある世界は、事実の時刻 `t` を配信の時刻と比べてよいか決めていないので、まだ扱わない
 const UNSUPPORTED_FACT_KEYS: [&str; 4] = ["clock", "worldline", "branch", "jump"];
 
+/// 後ろの `n` 件だけを残す
+fn keep_last<T>(items: &mut Vec<T>, n: usize) {
+    let skip = items.len().saturating_sub(n);
+    items.drain(..skip);
+}
+
 /// 文の長さを切る（1 項目が文脈を占めないように）
 fn clip(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
@@ -267,18 +273,18 @@ pub fn build_context(
                 None => fact_body(id),
             };
             if let Some(text) = text {
-                if knows.len() < MAX_KNOWS {
-                    knows.push(clip(&text, MAX_ITEM_CHARS));
-                }
+                knows.push(clip(&text, MAX_ITEM_CHARS));
             }
         }
-        let believes = state["believes"]
+        // 知った順に並んでいるので、多ければ新しい方を残す（古い方を残すと物語の序盤しか覚えていない人物になる）
+        keep_last(&mut knows, MAX_KNOWS);
+        let mut believes: Vec<String> = state["believes"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|b| belief(&records, b).map(|b| clip(&b, MAX_ITEM_CHARS)))
-            .take(MAX_KNOWS)
             .collect();
+        keep_last(&mut believes, MAX_KNOWS);
         let mut rest = Map::new();
         for (key, value) in state.as_object().into_iter().flatten() {
             if key == "knows" || key == "believes" || value.is_null() {
@@ -472,6 +478,21 @@ mod tests {
             state_at("p", &entries, at("2026-01-01T00:00")).unwrap()["knows"],
             serde_json::json!(["a"])
         );
+    }
+
+    #[test]
+    fn many_known_items_keep_the_newest() {
+        let (mut lint, mut snap) = fixture();
+        let ids: Vec<String> = (0..MAX_KNOWS + 10).map(|i| format!("n-{i:03}")).collect();
+        for id in &ids {
+            snap["records"][id] = serde_json::json!({ "kind": "notion", "name": id });
+        }
+        lint["states"]["ren"][0]["state"]["knows"] = serde_json::json!(ids);
+        let c = build_context(&lint, &snap, &cast(), at("2026-12-12T21:00")).unwrap();
+        let knows = &c.characters[1].knows;
+        assert_eq!(knows.len(), MAX_KNOWS);
+        assert_eq!(knows.first().unwrap(), "n-010");
+        assert_eq!(knows.last().unwrap(), &format!("n-{:03}", MAX_KNOWS + 9));
     }
 
     #[test]
