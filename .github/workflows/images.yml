@@ -60,5 +60,8 @@ jobs:
           build-args: |
             VITE_CMS_URL=${{ vars.CMS_URL || 'https://cms.w4k4.me' }}
             VITE_CMS_TENANT=${{ vars.CMS_TENANT || 'botcast' }}
+          # worker は private な worldline をビルドして入れる (リポジトリの secret WORLDLINE_TOKEN: worldline を読める token)
+          secrets: |
+            worldline_token=${{ secrets.WORLDLINE_TOKEN }}
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}

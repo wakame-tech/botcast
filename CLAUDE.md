@@ -59,12 +59,16 @@ cd web && npm run check
 - TTS_ENGINE_<NAME>_TOKEN / _MODEL: OpenAI 互換の bearer トークンと `model`（任意。model の既定は `irodori-tts`）。トークンはログに出さない
 - TTS_ENGINE_<NAME>_MAX_CONCURRENCY / _TIMEOUT_SEC: 同時に投げる数（既定 1）とタイムアウト（既定 120 秒）
 - TTS_CACHE_DIR: 合成結果のキャッシュの置き場（任意。既定はジョブのワークディレクトリ）。その下の `<CMS_TENANT>/` にテナントごとに置く
+- CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN: 世界の repo を置く Cloudflare Artifacts（worker。トークンの権限は Artifacts > Edit。ログに出さない）。無ければ `WORLD_GIT_ROOT` を見る
+- ARTIFACTS_NAMESPACE: Artifacts の namespace（worker。既定 `botcast-<CMS_TENANT>`）
+- WORLD_GIT_ROOT: Artifacts の代わりに、このディレクトリの bare repo（`<repo>.git`）に世界を置く（開発用）。どちらも無ければ `lintWorld` のジョブは失敗する
+- WORLDLINE_BIN: worldline の CLI（worker。既定 `worldline`。イメージでは `/usr/local/bin/worldline`）
 - OTLP_COLLECTOR_ENDPOINT: OpenTelemetry collector（ローカルは `just up` で起動する collector の `http://localhost:4317`）。botcast-cms の MCP サーバー（子プロセス）には `OTEL_EXPORTER_OTLP_ENDPOINT` として同じ値を渡す（worker の環境に `OTEL_EXPORTER_OTLP_ENDPOINT` があればそちらを引き継ぐ）
 
 ## ジョブ
 
-- ジョブは CMS の `jobs`（`args`（`type` が `generateAudio` / `generateScript` / `generateEpisode` / `previewVoice`）・`queue`（`default` / `interactive`）・`status`（`queued` / `running` / `succeeded` / `failed`）・`error`・`result`・`traceparent`・`trace_id`・`usage`・`worker_id`・`started_at`・`finished_at`・`output_0`〜`output_3`（worker が上げるファイル）。`read: owner` / `write: owner`）。スキーマは `collections.rs`
-- ランナーは汎用の `agent-kit` の `jobs.rs`（queue ごとに枠を分け、種類（`args.type`）ごとのハンドラーを登録する。ハンドラーの `authorize` を実行の前に必ず呼ぶ。持ち主の無いジョブ・知らない種類は `failed`）。botcast の置き場（CMS）とハンドラーは `usecase/job_queue.rs`。積むときの queue は種類で決まる（`previewVoice` は `interactive`、ほかは `default`）
+- ジョブは CMS の `jobs`（`args`（`type` が `generateAudio` / `generateScript` / `generateEpisode` / `previewVoice` / `lintWorld`）・`queue`（`default` / `interactive`）・`status`（`queued` / `running` / `succeeded` / `failed`）・`error`・`result`・`traceparent`・`trace_id`・`usage`・`worker_id`・`started_at`・`finished_at`・`output_0`〜`output_3`（worker が上げるファイル）。`read: owner` / `write: owner`）。スキーマは `collections.rs`
+- ランナーは汎用の `agent-kit` の `jobs.rs`（queue ごとに枠を分け、種類（`args.type`）ごとのハンドラーを登録する。ハンドラーの `authorize` を実行の前に必ず呼ぶ。持ち主の無いジョブ・知らない種類は `failed`）。botcast の置き場（CMS）とハンドラーは `usecase/job_queue.rs`。積むときの queue は種類で決まる（`previewVoice`・`lintWorld` は `interactive`、ほかは `default`）
 - 積む: web（本人の JWT）、または CMS の API・MCP で `status: queued` のレコードを作る。API・MCP は本人のユーザーに発行したキー（役割 `service` でない）か JWT で作る（役割 `service` のキーで代理なしに作ると持ち主が `service` になり、実行の前の持ち主の確認で `failed` になる）。定期実行は kafru の cron が発火したら、番組の持ち主のジョブを `X-On-Behalf-Of` で作る（`jobs/execute_task_job.rs`）。worker に MCP サーバーは無い
 - 実行: queue ごとの `JobRunner` が 3 秒ごとに CMS の `status = queued` かつ自分の `queue` のジョブを古い順に 20 件読み、`If-Match` で `running` にして取る（412 なら別の worker が取った）。同時実行数は `default` が `WORKER_CONCURRENCY`（既定 2）、`interactive` が 1
 - 試聴のジョブ（`previewVoice`。`{ voiceId, text?, count? }`）: 声の持ち主がジョブの持ち主と同じことを確かめ、テイクごとの wav をジョブのレコードの `output_0` 〜 に上げ、`result` に `{ voiceId, engine, text, takes: [{ seed, field, contentType, elapsedMs }] }` を書く。`interactive` の終わったジョブは 1 時間で wav（ファイル）ごと消す（`JobRunner::with_retention`。10 分ごと）
@@ -95,6 +99,17 @@ cd web && npm run check
 - voices / podcasts / episodes / scripts / mails / llm_models / user_settings / fetch_allowed_hosts / worlds / world_files のスキーマは `crates/worker/src/usecase/collections.rs` が唯一の情報源。worker の起動時に CMS へ反映する（無ければ作成、差分があれば `PUT /collections` で更新。既存レコードが新スキーマを満たさなければ起動に失敗する）
 - 参照は素のレコード ID で持ち、スキーマの `x-ref`（参照先コレクションの ID）で宣言する（`episodes.podcast_id` / `mails.episode_id` / `podcasts.schedule.script_id`）。コレクション ID は環境ごとに違うので、seed が参照先から順に作って埋め込む
 - データ移行は `deploy/selfhost/migrations/` の SurrealQL を CMS の SurrealDB（namespace = テナント ID）に流す
+
+## 世界（worldline）
+
+- 番組の世界（worldline の `chapters/*.pug` の章と `text/*.md` の本文。入れ子は不可）。持ち主と題名は CMS の `worlds`（`{ title }`。`read: owner` / `write: owner`）、ファイルは Cloudflare Artifacts の git repo（1 世界 = 1 repo、版は `main` の commit）。番組は `podcasts.world_id` で指す
+- repo の名前は `worlds` のレコード ID から決める（`usecase/worlds.rs` の `repo_name`: `w-<ID の : を . にしたもの>`）。`worlds` に repo の項目を持たせない・ジョブの引数から受け取らない（API トークンは namespace の全 repo を開けるので、権限の境界は「持ち主として `worlds` を読めたか」だけ。持ち主が書ける項目に置くと他人の repo を指せる）。世界を開く道は `WorldAccess::open_as` だけ
+- 抽象は `crates/world`（`WorldStore`: 作る・読む・版付きで書く。`Linter`: lint。型と trait だけ）。実装は crate を分ける: `world-git`（git の remote に置く。新しい浅い clone に変更を当てて commit し push、断られたら `Conflict`。トークンは argv・URL に入れず `GIT_CONFIG_*` の環境変数で `http.extraHeader` に渡す。commit の作者は固定の bot）、`world-artifacts`（Artifacts の REST で repo を作り、10 分のトークンを出す）、`world-fs`（ディレクトリ = git の作業ツリー。版は中身の SHA-256）、`worldline-runner`（CLI）。`world-cms`（CMS の `world_files` に置く実装）は worker にはつないでいない
+- 取り込み・書き出し・lint: `cargo run -p worker --bin world -- import <dir> --title <t> --owner user:xxxx` / `export <world_id> <dir> --owner user:xxxx` / `lint <world_id> --owner user:xxxx`（イメージには `world` として入っている）
+- ジョブ `lintWorld`（queue `interactive`。`{ worldId, changes? }`、`changes` は `{ op: "put", path, body }` / `{ op: "delete", path }`）: 世界を一時ディレクトリに書き出して lint し、`changes` を当てた写しとの指摘の差（worldline の skill と同じ鍵）を `result` の `{ revision, base: { exit, counts }, draft?: { exit, counts, added, resolved, addsViolation } }` に書く。保存しない
+- 台本生成の LLM が MCP で読めるのは `podcasts` / `episodes` / `mails` だけ（`mcp_client.rs` の `LLM_READABLE_COLLECTIONS` と `allow_collections`。`lintWorld` のジョブが章の本文を持つ `jobs` などに届かせない）
+- イメージには worldline（`WORLDLINE_TAG`、既定 v0.8.0）と git を入れる。worldline はビルド時の BuildKit の secret `worldline_token`（CI はリポジトリの secret `WORLDLINE_TOKEN`）で private のリポジトリから取る
+- 実物の確かめ: `cargo test -p worker -- --ignored git_world_lints_with_worldline`（手元の bare repo と worldline。CMS は使わない）
 
 ## 声と配役
 

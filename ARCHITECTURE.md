@@ -28,6 +28,7 @@ C4Container
   System_Ext(claude, "Anthropic API")
   System_Ext(tts, "TTS エンジン", "VOICEVOX・AivisSpeech・Irodori-TTS-Server など")
   Container_Ext(mcp, "botcast-cms MCP", "", "botcast-cms が配る MCP サーバー。worker が子プロセスで起動する")
+  System_Ext(artifacts, "Cloudflare Artifacts", "世界（worldline の章と本文）の git repo。1 世界 = 1 repo")
 
   System_Boundary(b, "botcast") {
     Container(web, "web", "React + TanStack Router", "nginx で配信。worker は呼ばない")
@@ -45,6 +46,7 @@ C4Container
   Rel(worker, kafru, "スケジュール")
   Rel(worker, claude, "Messages API")
   Rel(worker, tts, "HTTP")
+  Rel(worker, artifacts, "世界の repo を作る・トークン（REST）、clone / push（git）")
 ```
 
 ## Component (worker)
@@ -59,6 +61,8 @@ C4Component
     Component(jobs, "jobs", "", "定期実行の発火で番組の持ち主のジョブを CMS に積む")
     Component(gen, "episode_generation / AgentService", "", "お便りエピソード生成・LLM 台本生成")
     Component(audio, "audio_generator", "crate", "TTS エンジン + ffmpeg で mp3 / srt 生成")
+    Component(lint, "LintWorldHandler / WorldAccess", "", "世界の lint のジョブ（queue interactive）。持ち主として worlds を読めたら repo を開く")
+    Component(world, "world / world-fs / world-git / world-artifacts / worldline-runner", "crate", "世界の読み書き（WorldStore）と lint（Linter）")
   }
   ContainerDb(kafru, "kafru DB", "SurrealDB")
   System_Ext(cms, "botcast-cms")
@@ -66,6 +70,9 @@ C4Component
   Rel(runner, cms, "jobs を取る・結果を書く")
   Rel(runner, task, "")
   Rel(runner, preview, "")
+  Rel(runner, lint, "")
+  Rel(lint, cms, "worlds（持ち主・題名）")
+  Rel(lint, world, "")
   Rel(sync, kafru, "スケジュール登録")
   Rel(jobs, kafru, "発火")
   Rel(jobs, cms, "jobs を作る（X-On-Behalf-Of）")

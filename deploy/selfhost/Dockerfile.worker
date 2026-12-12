@@ -16,18 +16,34 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates crates
 RUN cargo chef prepare --recipe-path recipe.json
 
+# worldline の CLI（世界の lint）。private のリポジトリを BuildKit の secret `worldline_token` で取る
+# （トークンは URL に入れず、この RUN の中だけで http.extraHeader に渡す）
+FROM chef AS worldline
+ARG WORLDLINE_TAG=v0.8.0
+RUN apk add --no-cache git
+RUN --mount=type=secret,id=worldline_token \
+    git -c http.extraHeader="Authorization: Basic $(printf 'x-access-token:%s' "$(cat /run/secrets/worldline_token)" | base64 | tr -d '\n')" \
+      clone --depth 1 --branch "${WORLDLINE_TAG}" https://github.com/wakame-tech/worldline.git /worldline \
+ && cargo install --locked --path /worldline/crates/cli --root /out \
+ && rm -rf /worldline
+
 FROM chef AS builder
 COPY --from=planner /app/recipe.json recipe.json
 RUN cargo chef cook --release --recipe-path recipe.json -p worker
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
-RUN cargo build --release -p worker && cp target/release/worker /app/worker-bin
+RUN cargo build --release -p worker --bin worker --bin world \
+ && cp target/release/worker /app/worker-bin && cp target/release/world /app/world-bin
 
 FROM alpine:3.22
 WORKDIR /app
-RUN apk add --no-cache ffmpeg nodejs ca-certificates
+# git は世界の repo（Cloudflare Artifacts）の clone / push に使う
+RUN apk add --no-cache ffmpeg nodejs ca-certificates git
 COPY --from=builder /app/worker-bin ./worker
+COPY --from=builder /app/world-bin /usr/local/bin/world
+COPY --from=worldline /out/bin/worldline /usr/local/bin/worldline
 COPY --from=mcp /mcp ./mcp
 ENV MCP_SERVER_CMD=node \
-    MCP_SERVER_ARGS=/app/mcp/build/index.js
+    MCP_SERVER_ARGS=/app/mcp/build/index.js \
+    WORLDLINE_BIN=/usr/local/bin/worldline
 CMD ["/app/worker"]

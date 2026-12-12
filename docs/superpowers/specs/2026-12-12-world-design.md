@@ -120,12 +120,14 @@ LLM モード（`generator: "llm"`）で、番組に `world_id` があるとき�
 
 ## worker の変更
 
-- **イメージ**: `worldline` CLI を版を固定して入れる（`cargo install --git ... --tag`）
-- **`usecase/world.rs`（新規）**: 章の書き出し、lint の実行と JSON の解釈、2 つの結果の指摘の差、時刻 `T` の状態の取り出し
+> 段階 1 で実装した形は CLAUDE.md の「世界（worldline）」。下は段階 2 以降の予定を含む
+
+- **イメージ**: `worldline` CLI を版を固定して入れる（BuildKit の secret でビルド）と git
+- **crate**: `world`（`WorldStore` / `Linter` の抽象、指摘の差 `delta`）、`world-git` + `world-artifacts`（Artifacts の repo）、`world-fs`（作業ツリー）、`worldline-runner`（CLI）。手順 4 の「別の写しに置いて lint」は `world::apply_changes` + `world_fs::write_snapshot` + `world::delta`
 - **`episode_generation.rs`**: 上の 1〜8 を LLM モードに足す
-- **MCP のツールの制限**: `worlds` / `chapters` への読み取りを LLM のツールから拒む
-- **ジョブ `lintWorld`**（queue `interactive`）: `{ worldId, draft?: { chapterId?, path, body } }` を受け、下書きを置いた写しと今の世界の lint の差を `result` に書く。web の保存前の確認に使う（web は worker を直接呼ばず、CMS の `jobs` に積んで結果を読む）
-- **`collections.rs`**: `worlds` / `chapters` を足し、`podcasts` に `world_id` を足す
+- **MCP のツールの制限**: LLM が読めるコレクションを `podcasts` / `episodes` / `mails` の許可リストにする
+- **ジョブ `lintWorld`**（queue `interactive`）: `{ worldId, changes? }` を受け、下書きを置いた写しと今の世界の lint の差を `result` に書く。web の保存前の確認に使う（web は worker を直接呼ばず、CMS の `jobs` に積んで結果を読む）
+- **`collections.rs`**: `worlds`（`{ title }`）を足し、`podcasts` に `world_id` を足す。`draft` / `aired` や回との対応（`chapters` の `status` / `episode_id` / `lint`）は段階 3 で `episodes` 側か branch に持たせる
 
 ## web の変更
 
