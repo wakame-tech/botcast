@@ -139,6 +139,44 @@ impl GuestStore for CmsClient {
     }
 }
 
+/// 音声で使うゲストの声: 別名 → (声の slug, 声の持ち主 = ゲスト)
+pub(crate) type GuestVoices = BTreeMap<String, (String, String)>;
+
+/// エピソードのゲストを音声に使えるか確かめ、ゲストの声を返す。
+///
+/// ゲストごとに、本人の同意（`appearances`）があり、ゲストの別名のセリフの本文がすべて本人の控え（`guest_lines`）にあること。
+/// ホストが台本を書き換えて、ゲストの声で別の文を読ませられないようにする
+pub(crate) async fn guest_voices(
+    store: &dyn GuestStore,
+    podcast_id: &str,
+    episode_id: &str,
+    guests: &Guests,
+    sections: &[Value],
+) -> anyhow::Result<GuestVoices> {
+    let mut voices = GuestVoices::new();
+    for (alias, user) in guests {
+        let appearance = store.appearance(podcast_id, user).await?.with_context(|| {
+            format!("guest {alias:?} has not consented to appear (or withdrew)")
+        })?;
+        let lines = store
+            .guest_lines(episode_id, alias, user)
+            .await?
+            .with_context(|| format!("guest {alias:?} has no saved lines for this episode"))?;
+        for (i, section) in sections.iter().enumerate() {
+            if section["type"] == "Serif" && section["speaker"].as_str() == Some(alias.as_str()) {
+                let text = section["text"].as_str().unwrap_or_default();
+                if !lines.iter().any(|l| l == text) {
+                    anyhow::bail!(
+                        "sections[{i}]: the line of guest {alias:?} is not one the guest wrote"
+                    );
+                }
+            }
+        }
+        voices.insert(alias.clone(), (appearance.voice, user.clone()));
+    }
+    Ok(voices)
+}
+
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
@@ -237,6 +275,51 @@ mod tests {
         assert_eq!(a.voice, "bot-rf-rin");
         assert_eq!(a.persona.unwrap()["person"], "rin");
         assert!(a.skills.is_none());
+    }
+
+    #[tokio::test]
+    async fn guest_voices_need_consent_and_the_guests_own_lines() {
+        let store = FakeGuests::default();
+        let guests: Guests = [("rin".to_string(), "user:rin".to_string())].into();
+        let sections = vec![
+            json!({ "type": "Serif", "speaker": "jun", "text": "ゲストは凛" }),
+            json!({ "type": "Serif", "speaker": "rin", "text": "どうも" }),
+        ];
+        let err = guest_voices(&store, "p", "e", &guests, &sections)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("consented"), "{err}");
+
+        store.add(
+            APPEARANCES,
+            "user:rin",
+            json!({ "podcast_id": "p", "voice": "bot-rf-rin" }),
+        );
+        let err = guest_voices(&store, "p", "e", &guests, &sections)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("no saved lines"), "{err}");
+
+        store.add(
+            GUEST_LINES,
+            "user:rin",
+            json!({ "episode_id": "e", "speaker": "rin", "lines": ["どうも"] }),
+        );
+        let voices = guest_voices(&store, "p", "e", &guests, &sections)
+            .await
+            .unwrap();
+        assert_eq!(
+            voices["rin"],
+            ("bot-rf-rin".to_string(), "user:rin".to_string())
+        );
+
+        // ホストが書き換えたゲストのセリフは読ませない
+        let mut forged = sections.clone();
+        forged[1]["text"] = json!("ホストが書いた文");
+        let err = guest_voices(&store, "p", "e", &guests, &forged)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("not one the guest wrote"), "{err}");
     }
 
     #[test]

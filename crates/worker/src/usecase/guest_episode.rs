@@ -272,8 +272,10 @@ mod tests {
     struct Turns {
         outputs: Mutex<Vec<String>>,
         /// (持ち主, system, prompt, 道具)
-        calls: Mutex<Vec<(Option<String>, String, String, Vec<String>)>>,
+        calls: Mutex<Vec<Call>>,
     }
+
+    type Call = (Option<String>, String, String, Vec<String>);
 
     #[async_trait]
     impl ScriptAgent for Turns {

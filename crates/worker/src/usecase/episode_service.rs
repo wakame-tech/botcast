@@ -1,4 +1,5 @@
 use super::cms_client::CmsClient;
+use super::guests::{guest_voices, guests_of};
 use super::voices::{podcast_cast, Engines, RefAudioCache, SpeakerResolver};
 use crate::error::Error;
 use anyhow::Context;
@@ -111,7 +112,26 @@ impl EpisodeService {
             }
         };
         let cast = podcast_cast(&podcast).map_err(Error::Other)?;
-        // 声は番組の持ち主のものだけを使う
+        // ゲスト回: ゲストの別名は、本人の同意と控えを確かめてからゲストの声で読む
+        let guests = guests_of(&serde_json::json!({ "data": data })).map_err(Error::Other)?;
+        let guest_voices = if guests.is_empty() {
+            Default::default()
+        } else {
+            guest_voices(
+                self.cms.as_ref(),
+                podcast_id,
+                episode_id,
+                &guests,
+                data["sections"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default(),
+            )
+            .await
+            .context("Cannot use the guests' voices")
+            .map_err(Error::Other)?
+        };
+        // 声は番組の持ち主のもの（ゲストの別名はゲストのもの）だけを使う
         let owner = podcast["owner_id"].as_str();
         let sections = SpeakerResolver::new(
             self.cms.as_ref(),
@@ -120,6 +140,7 @@ impl EpisodeService {
             owner,
             &self.ref_audios,
         )
+        .with_guests(guest_voices)
         .resolve_sections(sections)
         .await
         .map_err(Error::Other)?;
