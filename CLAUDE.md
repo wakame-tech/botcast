@@ -7,7 +7,7 @@
 - **crates/worker**: Rust バックエンド（worker / audio_generator / repos）
 - **crates/agent-kit**: worker の汎用部分（定期実行の同期・エージェントのループ・MCP クライアント・Web の取得・トレース）。socia の worker からも git 依存で使うので、botcast 固有のもの（CMS のコレクション・`Args`・`audio_generator`）を入れない
 - **web**: React + TypeScript フロントエンド（TanStack Router）
-- **botcast-cms**: CMS サーバー（Rust/Axum + SurrealDB）。認証は botcast-cms JWT を使用
+- **botcast-cms**: CMS サーバー（外部のシステム。API・MCP だけを使う）。認証は botcast-cms JWT を使用
 
 ## 開発コマンド
 

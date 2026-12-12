@@ -8,7 +8,7 @@
 //! |---|---|---|
 //! | web | React / TanStack Router / UnoCSS | UI。botcast-cms に JWT で直接アクセスする |
 //! | worker | Rust / kafru / rmcp / VoiceVox | ジョブ実行。CMS の `jobs` を読みに行って取り、実行して結果を書き戻す（外への通信だけ。HTTP は持たない） |
-//! | botcast-cms | Rust / Axum / SurrealDB | 認証 (JWT)・Podcast/Episode/Script データ・音声/字幕ファイル管理 |
+//! | botcast-cms | 外部（API・MCP だけ使う） | 認証 (JWT)・Podcast/Episode/Script データ・音声/字幕ファイル管理 |
 //!
 //! ## 機能
 //!
