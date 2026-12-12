@@ -60,6 +60,9 @@ pub async fn cms_mcp_client(
 /// `jobs` などには届かせない（断るものを並べると増えたときに漏れるので、読んでよいものを並べる）
 pub(crate) const LLM_READABLE_COLLECTIONS: &[&str] = &["podcasts", "episodes", "mails"];
 
+/// ジョブ `act` の LLM が読めるコレクション。台本生成の分に、自分のジョブ（`jobs` は `read: owner`。前に何をしたかの記録）を足す
+pub(crate) const ACT_READABLE_COLLECTIONS: &[&str] = &["podcasts", "episodes", "mails", "jobs"];
+
 /// `allowed`（コレクションの ID）のレコードを読む呼び出しだけを通す guard（知らない形は断る）。
 /// - 通すのは `CollectionApi_list`（コレクションの名前とスキーマだけ）と、`collectionId` が許可リストにある呼び出し
 /// - `RecordApi_referencedBy` は結果のコレクション（`collection_id`）も許可リストにあること
@@ -80,10 +83,7 @@ pub(crate) fn allow_collections(allowed: Vec<String>) -> agent_kit::mcp_client::
                 && !present("eval")
                 && !present("input"));
         (!allowed_call).then(|| {
-            format!(
-                "このコレクションは読めません（読めるのは {} だけ）",
-                LLM_READABLE_COLLECTIONS.join(" / ")
-            )
+            "このコレクションは読めません（読めるのは許されたコレクションだけ）".to_string()
         })
     })
 }

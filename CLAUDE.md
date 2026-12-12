@@ -83,10 +83,10 @@ cd web && npm run check
 ## 自分で動くユーザー（act）
 
 - 設計は `docs/superpowers/specs/2026-12-12-autonomous-users-design.md`。人間と bot を区別しない。bot は uid を決めて招待した人間のユーザー（CMS は代理できるのが人間のユーザーだけ・API キーは機械用ユーザーだけなので、機械用にしない）
-- ジョブ `act`（queue `default`。`usecase/act.rs`）: `{ prompt?, skills?, persona?: { world_id, person, at? } }`。外部（運営者の cron など）が本人のジョブとして積む（今は service のキー + `X-On-Behalf-Of`）。worker に定期実行の設定は持たない
-- LLM はジョブの持ち主の API キー・モデルで、CMS の MCP の読み取り（台本生成と同じ）と worker の道具だけを使う。書き込みは `send_mail`（お便り）と `request_episode`（自分の番組の `generateEpisode` を積む）だけで、レコードは worker が組み立てて本人として作る。MCP の書き込みは渡さない
-- 1 日（UTC）の上限は worker の定数（`act` 4 回・お便り 3 通・番組の生成 1 回）。本人のレコードの `created_at` から数える。`act` が上限なら何もせずに `result.skipped` を書いて終える
-- skill は引数の `skills`（番組の `skills` と同じ形）だけ。無ければ使わない（組み込みに戻さない）。skill で道具・上限は変わらない
+- ジョブ `act`（queue `default`。`usecase/act.rs`）: `{ prompt?, skills?, persona?: { world_id, person, at? } }`。外部（cron など）が本人のジョブとして積む（今は service のキー + `X-On-Behalf-Of`）。worker に定期実行の設定は持たない
+- LLM はジョブの持ち主の API キー・モデルで、CMS の MCP の読み取り（`podcasts` / `episodes` / `mails` と自分の `jobs`。`mcp_client.rs` の `ACT_READABLE_COLLECTIONS`）と worker の道具だけを使う。書き込みは `send_mail`（お便り）と `request_episode`（自分の番組の `generateEpisode` を積む）だけで、レコードは worker が組み立てて本人として作る。MCP の書き込みは渡さない
+- 回数・トークンの上限は `act` に持たない（入れるなら worker 本体の rate limit・token limit として）
+- skill は引数の `skills`（番組の `skills` と同じ形）だけ。無ければ使わない（組み込みに戻さない）。skill で道具は変わらない
 - `persona` があれば最初にその人物の時刻 `at`（世界の現地時刻。無ければ今）の世界の文脈を作り（作れなければ失敗）、道具 `world_knowledge` で渡す。LLM に人物・時刻・世界を選ばせない
 - `result` は `{ actions: [{ tool, id }] }`（worker が記録した道具の呼び出し）。LLM の最終応答は使わない
 
