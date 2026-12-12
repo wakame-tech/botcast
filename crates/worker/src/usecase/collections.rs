@@ -262,7 +262,9 @@ fn skills_schema() -> Value {
                     "minItems": 1,
                     "maxItems": MAX_SKILLS
                 },
-                "always": { "type": "boolean" }
+                "always": { "type": "boolean" },
+                // 持ち主の GitHub のトークン（秘密情報 `github_token`）で読む
+                "private": { "type": "boolean" }
             },
             "required": ["source"],
             "anyOf": [
@@ -274,6 +276,7 @@ fn skills_schema() -> Value {
                         { "required": ["path"] },
                         { "required": ["include"] },
                         { "required": ["always"] },
+                        { "required": ["private"] },
                         { "required": ["skill_id"] }
                     ] }
                 },
@@ -289,7 +292,8 @@ fn skills_schema() -> Value {
                         { "required": ["repo"] },
                         { "required": ["ref"] },
                         { "required": ["path"] },
-                        { "required": ["include"] }
+                        { "required": ["include"] },
+                        { "required": ["private"] }
                     ] }
                 }
             ],
@@ -907,6 +911,9 @@ mod tests {
             json!([{ "source": "cms" }]),
             json!([{ "source": "cms", "skill_id": "a/b" }]),
             json!([{ "source": "cms", "skill_id": "a", "repo": "o/r" }]),
+            json!([{ "source": "cms", "skill_id": "a", "private": true }]),
+            json!([{ "source": "builtin", "private": true }]),
+            json!([{ "source": "github", "repo": "o/r", "private": "yes" }]),
             json!(vec![json!({ "source": "builtin" }); MAX_SKILL_SOURCES + 1]),
         ] {
             assert!(!ok(bad.clone()), "{bad}");

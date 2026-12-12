@@ -455,6 +455,7 @@ impl EpisodeGenerationService {
             skills: Arc::new(PodcastSkills {
                 github: Arc::new(GitHubHttp::new()),
                 cms: cms.clone(),
+                secrets: cms.clone(),
             }),
             cms,
         }

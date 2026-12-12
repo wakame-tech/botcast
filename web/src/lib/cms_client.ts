@@ -61,6 +61,8 @@ export type SkillSource =
 			include?: string[];
 			/** 本文を最初から LLM に渡す (読み飛ばされては困る方針など) */
 			always?: boolean;
+			/** 持ち主の GitHub のトークン (マイページの設定) で読む非公開 repo */
+			private?: boolean;
 	  }
 	| {
 			/** 自分の skill (CMS の `skills`。持ち主だけが読める) */

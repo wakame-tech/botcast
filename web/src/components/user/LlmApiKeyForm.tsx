@@ -3,14 +3,60 @@ import { Input } from "@/components/ui/input";
 import { $cms, CMS_TENANT } from "@/lib/cms_client";
 import { useState } from "react";
 
-/** CMS の秘密情報の名前（worker が台本生成で取り出すもの） */
-const SECRET_NAME = "anthropic_api_key";
+interface SecretFormProps {
+	/** CMS の秘密情報の名前（worker が台本生成で取り出すもの） */
+	name: string;
+	label: string;
+	hint: string;
+	/** 未設定のときの注意 */
+	missing: string;
+	placeholder: string;
+	deleteConfirm: string;
+	saveError: string;
+}
 
 /**
  * 本人の LLM の API キー (BYOK)。CMS の `/me/secrets` に暗号化して保存する。
  * web から読めるのは末尾 4 文字と日時だけで、値は worker が台本生成のジョブで代理して取り出す
  */
 export function LlmApiKeyForm() {
+	return (
+		<SecretForm
+			name="anthropic_api_key"
+			label="Anthropic の API キー"
+			hint="台本の生成に使います。費用はこのキーの持ち主に請求されます。キーはサーバーで暗号化して保存します。"
+			missing="未設定です。設定するまで台本の生成は失敗します。"
+			placeholder="sk-ant-…"
+			deleteConfirm="LLM の API キーを削除しますか？台本の生成ができなくなります"
+			saveError="保存に失敗しました（Anthropic のキーは sk-ant- で始まります）"
+		/>
+	);
+}
+
+/** 非公開の GitHub repo の skill を読むトークン (`github_token`)。worker は api.github.com にだけ送る */
+export function GitHubTokenForm() {
+	return (
+		<SecretForm
+			name="github_token"
+			label="GitHub のトークン"
+			hint="非公開の GitHub repo の skill を読むのに使います (番組の skill の「非公開 repo」)。読みたい repo だけに Contents: Read-only を付けた fine-grained token にしてください。サーバーで暗号化して保存します。"
+			missing="未設定です。公開 repo の skill だけ読めます。"
+			placeholder="github_pat_…"
+			deleteConfirm="GitHub のトークンを削除しますか？非公開 repo の skill を使う番組の台本の生成が失敗します"
+			saveError="保存に失敗しました"
+		/>
+	);
+}
+
+function SecretForm({
+	name,
+	label,
+	hint,
+	missing,
+	placeholder,
+	deleteConfirm,
+	saveError,
+}: SecretFormProps) {
 	const { data: secrets, refetch } = $cms.useQuery(
 		"get",
 		"/t/{tenantId}/me/secrets",
@@ -22,11 +68,11 @@ export function LlmApiKeyForm() {
 		"/t/{tenantId}/me/secrets/{name}",
 	);
 
-	const secret = secrets?.find((s) => s.name === SECRET_NAME);
+	const secret = secrets?.find((s) => s.name === name);
 	const [value, setValue] = useState("");
 	const [message, setMessage] = useState<string | null>(null);
 	const pending = putSecret.isPending || deleteSecret.isPending;
-	const path = { tenantId: CMS_TENANT, name: SECRET_NAME };
+	const path = { tenantId: CMS_TENANT, name };
 
 	const handleSubmit = async (e: React.FormEvent) => {
 		e.preventDefault();
@@ -39,17 +85,12 @@ export function LlmApiKeyForm() {
 			.catch(() => false);
 		// 失敗しても入力した値は画面に残さない
 		setValue("");
-		setMessage(
-			ok
-				? "保存しました"
-				: "保存に失敗しました（Anthropic のキーは sk-ant- で始まります）",
-		);
+		setMessage(ok ? "保存しました" : saveError);
 		await refetch();
 	};
 
 	const handleDelete = async () => {
-		if (!confirm("LLM の API キーを削除しますか？台本の生成ができなくなります"))
-			return;
+		if (!confirm(deleteConfirm)) return;
 		setMessage(null);
 		const ok = await deleteSecret
 			.mutateAsync({ params: { path } })
@@ -62,7 +103,7 @@ export function LlmApiKeyForm() {
 	return (
 		<form onSubmit={handleSubmit} className="grid gap-3">
 			<div className="grid gap-1.5">
-				<span className="text-sm font-medium">Anthropic の API キー</span>
+				<span className="text-sm font-medium">{label}</span>
 				{secret ? (
 					<div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
 						<span className="font-mono text-foreground/80">
@@ -88,22 +129,18 @@ export function LlmApiKeyForm() {
 						</Button>
 					</div>
 				) : (
-					<span className="text-sm text-warn">
-						未設定です。設定するまで台本の生成は失敗します。
-					</span>
+					<span className="text-sm text-warn">{missing}</span>
 				)}
-				<span className="text-xs text-muted-foreground">
-					台本の生成に使います。費用はこのキーの持ち主に請求されます。キーはサーバーで暗号化して保存します。
-				</span>
+				<span className="text-xs text-muted-foreground">{hint}</span>
 			</div>
 			<div className="flex flex-wrap items-center gap-2">
 				<Input
 					type="password"
 					autoComplete="off"
-					name="anthropic_api_key"
-					aria-label="新しい API キー"
+					name={name}
+					aria-label={`新しい${label}`}
 					className="max-w-80"
-					placeholder={secret ? "新しいキーで置き換える" : "sk-ant-…"}
+					placeholder={secret ? "新しい値で置き換える" : placeholder}
 					value={value}
 					onChange={(e) => setValue(e.target.value)}
 				/>

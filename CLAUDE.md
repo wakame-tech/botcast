@@ -149,13 +149,14 @@ cd web && npm run check
 - 番組の `skills` は skill の読み込み元のリスト（上から重ね、同じ名前は下が優先。8 個まで。`usecase/skills.rs` の `PodcastSkills`）。無ければ `[{ source: "builtin" }]`、空なら skill を使わない。web の番組の編集画面の「LLM の設定」で行を足す・消す・並べ替える。持ち主の自己責任:
   - `{ source: "builtin" }`: worker に埋め込んだ skill（`crates/worker/skills/`: `script-writing` は常に読む、`using-sources` は必要なときに読む）
   - `{ source: "cms", skill_id, always? }`: 持ち主が CMS の `skills`（`{ name, description, body }`。`read: owner` / `write: owner`。web のマイページの「skill」タブで作る）に書いた skill。worker は番組の持ち主として読み、レコードの `owner_id` が番組の持ち主と同じことも確かめる
-  - `{ source: "github", repo, ref?, path?, include?, always? }`: 公開 GitHub repo の `<path>/<name>/SKILL.md`（ディレクトリ名 = `name`）。API で `ref` の commit の SHA を決め、tree で種類・大きさを確かめてから raw を SHA 固定で取る（認証なし。symlink・submodule は読まない）。SKILL.md は全部が上限に収まらなければ失敗、参考資料は上限・件数（100）に収まる分とテキストだけを読み、残りとバイナリの拡張子は飛ばす。`repo`・`ref`・`path` の形はスキーマと worker の両方で確かめる
+  - `{ source: "github", repo, ref?, path?, include?, always?, private? }`: 公開 GitHub repo の `<path>/<name>/SKILL.md`（ディレクトリ名 = `name`）。API で `ref` の commit の SHA を決め、tree で種類・大きさを確かめてから raw を SHA 固定で取る（認証なし。symlink・submodule は読まない）。SKILL.md は全部が上限に収まらなければ失敗、参考資料は上限・件数（100）に収まる分とテキストだけを読み、残りとバイナリの拡張子は飛ばす。`repo`・`ref`・`path` の形はスキーマと worker の両方で確かめる
+    - `private` なら番組の持ち主の CMS の秘密情報 `github_token`（web のマイページの「設定」）で読む。トークンは api.github.com にだけ送り（ファイルも API の contents で取る）、エラー・span に出さない。無ければジョブを失敗させる
   - 常に読む skill（`always`）は本文を最初からシステムプロンプトに入れる（合計 32KiB まで）。ほかは名前と説明だけを見せて `load_skill` で読ませる
   - 読めない読み込み元があればジョブを失敗させる（飛ばさない）。使った読み込み元と commit は span `skills.load` の `skills.sources` に残す
   - frontmatter の `name`・`description` は 1 行（YAML の `>`・`|` は不可）。説明に制御文字は不可
   - 実物の GitHub への確認: `cargo test -p worker -- --ignored github_against_real_repo`
 - LLM のプロンプトは番組の ID・題名・説明（`podcast_profile`）から組み立てる。持ち主の指示（`schedule.prompt`・手での再生成の `prompt`）は任意で、無ければ題名・説明と skill に沿って書かせる（`owner_instruction`）。番組ごとの決まりは skill に書く
-- 次の段（#195）: Cloudflare Artifacts・非公開 repo を skill の読み込み元に足す
+- 次の段（#195）: Cloudflare Artifacts を skill の読み込み元に足す（repo 名は持ち主が書ける項目から取らない）
 
 ## Web の取得（fetch_url・schedule.sources）
 
