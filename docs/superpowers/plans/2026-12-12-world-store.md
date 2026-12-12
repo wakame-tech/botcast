@@ -1,5 +1,7 @@
 # 世界の保存（段階 1）Implementation Plan
 
+> **改訂（2026-12-12）: 世界のファイルは Cloudflare Artifacts の repo に置く。** Task 1〜6 と Task 8 の前半（`world` コマンド）は実装済み、Task 7（`world-cms`）も実装済みだが worker にはつながない。残りは末尾の「改訂: Artifacts」の Task A1〜A7 で進める（元の Task 9〜12 は A4〜A7 に置き換える）。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** worldline の世界（`chapters/*.pug` と `text/*.md`）を、git の作業ツリーと botcast-cms のどちらにも同じ抽象（`WorldStore`）で読み書きでき、CMS の世界を `worldline lint` にかけられるようにする。
@@ -2762,3 +2764,72 @@ git commit -m "docs: 世界の保存の crate と約束を書く"
 - `serde_json` の `preserve_order` が有効な crate が無いか（Task 3 の鍵の文字列化）
 - batch の `collection_id` に REST と同じ ID を渡してよいか（Task 7 の結合テスト）
 - 取り込んだ世界の `worldline lint --json` が元のディレクトリと同じか（Task 8。章を読む順もここで分かる）
+
+
+---
+
+## 改訂: Artifacts
+
+### 決めたこと
+
+- **ファイルの正本は Artifacts の repo。** 1 つの世界 = 1 つの repo。版は `main` の HEAD の commit、保存は「新しい clone に変更を当てて commit し push」、push が断られたら `Conflict`
+- **CMS の `worlds` は持ち主と題名だけ。** `{ title }`、`read: owner` / `write: owner`。`world_files` と `head` は使わない
+- **repo の名前は `worlds` のレコード ID から決める（項目に持たない）。** Cloudflare の API トークンは namespace の全 repo のトークンを出せるので、権限の境界は「持ち主として `worlds` のレコードを読めたか」だけ。持ち主が書ける項目に repo の名前を置くと、他人の repo を指せてしまう。名前は `w-<ID>`（ID の `:` を `.` にする。ID の字種 `[A-Za-z0-9_:-]` に `.` は無いので一対一）。ジョブの引数からは repo の名前を受け取らない
+- **namespace はテナントごと**（環境変数 `ARTIFACTS_NAMESPACE`、既定は `botcast-<CMS_TENANT>`）
+- **git の仕組みと Artifacts 固有の部分を分ける。** `world-git`: remote の URL と認証を受ける `WorldStore`（テストは手元の bare repo）。`world-artifacts`: repo の作成と短い TTL のトークンの発行だけ（REST）。読みも git に揃え、REST の tree / commit は使わない
+- **トークンは argv にも remote の URL にも入れない。** `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_0` / `GIT_CONFIG_VALUE_0` で `http.extraHeader` を渡す。ログ・span・エラーにも出さない
+- **commit の作者は固定の bot**（`botcast <bot@botcast.invalid>`）。ユーザーのメールを外に送らない
+- **`WorldStore::create` は呼ぶ側が ID を決める**（`create(&self, world: &str)`）。repo の名前を CMS の ID から決めるため
+- **LLM の許可リスト（Task 10）はそのまま要る。** 世界は CMS から消えるが、`lintWorld` のジョブが `jobs` に章の本文を持つ
+- **イメージに `git` を足す**（Artifacts の push は git 2.32 以上）
+
+### 実物でしか分からないこと（`--ignored` のテストで確かめる）
+
+- 2 つの clone から続けて push したとき、後の方が断られるか（文書に無い。断られないなら楽観ロックが成り立たない）
+- 空の repo を clone できるか（できなくても困らないように、`create` で空の最初の commit を push する）
+- `--depth 1` の clone と、そこからの push が通るか（`filter` は非対応と文書にある）
+
+手元では `wrangler dev`（4.163.0 以上）の Artifacts のシミュレータで、REST の無い代わりに小さな Worker（`env.ARTIFACTS.create()` が remote とトークンを返す）を立てて確かめられる。本番の確かめは、ユーザーが用意した API トークン（Artifacts > Edit）で、ユーザーの OK を得てから行う。
+
+### Task A1: `WorldStore::create` を呼ぶ側の ID にする
+
+- `world::WorldStore::create(&self, world: &str) -> anyhow::Result<()>` に変える
+- `MemoryWorldStore` / `FsWorldStore` を合わせる（Fs はディレクトリ名 = ID）
+- `world-cms` は ID をサーバーが決めるので、trait の `create` はエラー（「`CmsWorldStore::create_world` を使う」）にし、題名から作る `create_world(title) -> id` を inherent に持つ
+- `world` コマンドの `import` を合わせる
+
+### Task A2: `world-git`（git の remote に置く `WorldStore`）
+
+- `GitRemote { url, bearer: Option<String> }` と trait `GitRemotes { async fn remote(&self, repo: &str, write: bool) -> Result<GitRemote>; async fn create_repo(&self, repo: &str) -> Result<()> }`
+- `GitWorldStore<R: GitRemotes>`:
+  - `create`: `create_repo` → 一時ディレクトリで `git init -b main`、空の commit、`push origin main`
+  - `load`: `git clone --depth 1 --branch main` → `git rev-parse HEAD` が版、`world_fs::read_files`
+  - `save`: clone → HEAD が `base` でなければ `Conflict` → 変更を当てる → `git add -A chapters text` → 差が無ければ `base` を返す → commit → `push origin HEAD:main`。断られたら（終了コードが 0 でなく、stderr に `rejected` / `non-fast-forward` / `fetch first`）`git ls-remote` で今の HEAD を読み `Conflict`
+- テスト（手元の bare repo を `file://` で）: 作る・読む・書く・消す、古い版での保存が `Conflict`、2 つの store から続けて保存すると後が `Conflict`、トークンが argv に出ない（`GitRemote` の `bearer` は環境変数で渡ることを、`git` の代わりに引数を書き出すスクリプトで確かめる）
+
+### Task A3: `world-artifacts`（REST）
+
+- `ArtifactsRemotes { account_id, namespace, api_token }`（環境変数 `CLOUDFLARE_ACCOUNT_ID` / `ARTIFACTS_NAMESPACE` / `CLOUDFLARE_API_TOKEN`。トークンは Debug で伏せる）が `GitRemotes` を実装
+  - `create_repo`: `POST .../artifacts/namespaces/{ns}/repos` `{ name, default_branch: "main" }`。`ALREADY_EXISTS`（10201）はエラー
+  - `remote`: `POST .../tokens` `{ repo, scope: "read" | "write", ttl: 600 }` → `result.plaintext`。URL は `https://{account}.artifacts.cloudflare.net/git/{ns}/{repo}.git`
+- 応答の envelope（`success` / `errors[].code` / `result`）を型で受ける
+- テスト: フェイクの HTTP サーバー（axum）で要求の形と応答の解釈。実物は `--ignored`
+
+### Task A4: worker の世界の入口（持ち主の確認を 1 か所に）
+
+- `worlds` のスキーマを `{ title }` にし、`world_files` の seed をやめる（コレクションは消さない。既に作った環境では残る）
+- `usecase/worlds.rs`: `Worlds { cms, store: Arc<dyn WorldStore> }` に `open_as(owner, world_id) -> Result<OwnedWorld>`（持ち主として `worlds` のレコードを読めたら repo の名前を返す。読めなければ「世界が見つかりません」）と `create(owner, title) -> world_id`（レコードを作り、ID から repo を作る）。repo の名前の関数 `repo_name(world_id)` はここだけ
+- `world` コマンドは worker の lib の `worlds` を使う（bin から `CmsClient` に届くように、`pub` の薄い関数を lib に置く）
+
+### Task A5: ジョブ `lintWorld`（元の Task 9）
+
+- 元の Task 9 と同じ。ただし `WorldStores` / `WorldOwners` の代わりに `Worlds::open_as` を使う（`authorize` も `run` も同じ入口）
+- 種類を `jobs` のスキーマ・web の `queueOf`・CLAUDE.md に足すのは元の Task 9 のとおり
+
+### Task A6: LLM の許可リスト（元の Task 10 のまま）
+
+### Task A7: イメージ・ドキュメント（元の Task 11・12）
+
+- Dockerfile: 最後の段の `apk add` に `git` を足す。worldline の段は元のとおり
+- 環境変数（CLAUDE.md）: `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_API_TOKEN`（Artifacts > Edit）/ `ARTIFACTS_NAMESPACE`
+- 設計メモ: 正本を「CMS（`worlds`）+ Artifacts（ファイル）」に直す

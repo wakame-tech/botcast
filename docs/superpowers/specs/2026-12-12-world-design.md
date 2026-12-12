@@ -1,5 +1,7 @@
 # 番組の世界（worldline）— 設計
 
+> **改訂（2026-12-12）:** 世界のファイル（章と本文）の正本は Cloudflare Artifacts の repo（1 世界 = 1 repo。版は commit）。CMS の `worlds` は持ち主と題名だけを持ち、repo の名前はレコード ID から決める。下の `chapters` コレクションの記述は、`draft` / `aired` を除いて Artifacts の repo に読み替える（`draft` は branch、`aired` は `main` への merge にできる）。実装の分け方は `docs/superpowers/plans/2026-12-12-world-store.md` の「改訂: Artifacts」。
+
 ## 目的
 
 番組の登場人物・場所・出来事（物語の設定）を botcast-cms で一元管理し、worldline の lint で整合性を保つ。
